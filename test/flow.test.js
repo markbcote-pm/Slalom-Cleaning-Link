@@ -10,6 +10,8 @@ import { cleanerKey } from '../src/cleanerview.js';
 import { fillMessage, guestSettings, dueGuestAlerts } from '../src/guestmsgs.js';
 
 const NOW = new Date('2026-11-01T18:00:00Z');
+// Pins the clock (Date only, timers run normally) to NOW for a test whose pages depend on today's date.
+const atNow = (t) => t.mock.timers.enable({ apis: ['Date'], now: NOW });
 
 function airbnb(stays) {
   const ev = stays.map(([uid, s, e, summary = 'Reserved']) => [
@@ -46,7 +48,8 @@ test('timezone conversion handles DST', () => {
   assert.equal(localToUtc('2026-07-08', '11:00', 'America/Los_Angeles').toISOString(), '2026-07-08T18:00:00.000Z');
 });
 
-test('new booking -> approval request -> approve -> group text -> calendar', async () => {
+test('new booking -> approval request -> approve -> group text -> calendar', async (tc) => {
+  atNow(tc); // these stays are in Nov 2026: run as if it were Nov 1, 2026
   const { app, config, outbox, clearOutbox, sync } = setup();
   const r = await sync([['s1', '2026-11-05', '2026-11-08'], ['s2', '2026-11-08', '2026-11-10'], ['old', '2026-10-01', '2026-10-03'], ['blk', '2026-12-01', '2026-12-04', 'Airbnb (Not available)']]);
   assert.equal(r.added, 2);
@@ -176,7 +179,8 @@ test('payments: done cleanings become owed, then paid', async () => {
   assert.deepEqual(app.service.stageOf(app.service.get(c.id)).map(s => s.done), [true, true, true, false, true, true, true, true]);
 });
 
-test('HTTP: dashboard needs password, feed needs token, approval page works, drag-move returns redirect', async () => {
+test('HTTP: dashboard needs password, feed needs token, approval page works, drag-move returns redirect', async (tc) => {
+  atNow(tc); // these stays are in Nov 2026: run as if it were Nov 1, 2026
   const { app, sync } = setup();
   await new Promise(r => app.server.listen(0, r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -536,7 +540,8 @@ test('Waiting on you drops proposals already covered by a confirmed cleaning (ma
   } finally { app.stop(); }
 });
 
-test('Undo a skipped group text and a "not needed" cleaning', async () => {
+test('Undo a skipped group text and a "not needed" cleaning', async (tc) => {
+  atNow(tc); // these stays are in Nov 2026: run as if it were Nov 1, 2026
   const { app, sync, outbox, clearOutbox } = setup();
   await new Promise(r => app.server.listen(0, r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -598,7 +603,8 @@ test('Group text dialog: decide later keeps it pending; test and send come back 
   } finally { app.stop(); }
 });
 
-test('Cleaning states: proposed -> asked after texting -> confirmed; arranged is confirmed; move resets', async () => {
+test('Cleaning states: proposed -> asked after texting -> confirmed; arranged is confirmed; move resets', async (tc) => {
+  atNow(tc); // these stays are in Nov 2026: run as if it were Nov 1, 2026
   const { app, sync } = setup();
   await new Promise(r => app.server.listen(0, r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
