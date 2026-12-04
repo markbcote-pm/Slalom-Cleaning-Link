@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS money (
   note TEXT,
   method TEXT,
   paid_by TEXT,                                   -- Mark or Danielle
-  source TEXT NOT NULL DEFAULT 'manual',          -- manual | airbnb_csv
+  source TEXT NOT NULL DEFAULT 'manual',          -- manual | airbnb_csv | airbnb_pdf
   ext_ref TEXT UNIQUE,                            -- Airbnb import key, so re-importing doesn't double count
   created_by TEXT,
   created_at TEXT NOT NULL,

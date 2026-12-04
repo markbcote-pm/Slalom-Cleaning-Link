@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { prettyDate, todayIn, addDays, isDate } from './dates.js';
+import { pdfText, isPdf } from './pdf.js';
 import { layout, header, h, usd, guestLabel, receiptStrip, receiptInputs, UPLOAD_JS, cleanerCard, paymentsCsv, paidInYear } from './views.js';
 
 // Expense categories, in the words an owner uses, with the IRS Schedule E line a CPA files them under.
@@ -154,6 +155,48 @@ function csvDate(s) {
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
+// ---------- Airbnb's earnings report (PDF) ----------
+
+const MONTH_NUM = { january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12 };
+const longDate = (m, d, y) => `${y}-${String(MONTH_NUM[m.toLowerCase()]).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+// The report's text lines -> the month's totals in cents. Null when it isn't Airbnb's earnings report.
+export function readEarningsReport(lines) {
+  const cells = (l) => l.split(' | ').map(c => c.trim());
+  const per = lines.join('\n').match(/\b([A-Z][a-z]+) (\d{1,2}), (\d{4})\s*[–—-]\s*([A-Z][a-z]+) (\d{1,2}), (\d{4})/);
+  if (!per || !MONTH_NUM[per[1].toLowerCase()] || !MONTH_NUM[per[4].toLowerCase()]) return null;
+  const start = longDate(per[1], per[2], per[3]), end = longDate(per[4], per[5], per[6]);
+  const hi = lines.findIndex(l => /gross earnings/i.test(l) && /total/i.test(l));
+  if (hi < 0) return null;
+  const head = cells(lines[hi]).map(c => c.toLowerCase().replace(/\d+$/, ''));
+  const row = lines.slice(hi + 1).find(l => cells(l).filter(c => parseCents(c) != null).length >= 3);
+  if (!row) return null;
+  const vals = cells(row); const off = vals.length - head.length;
+  const v = (re) => { const i = head.findIndex(h => re.test(h)); return i < 0 ? null : parseCents(vals[i + off]); };
+  const gross = v(/gross/), adj = v(/adjust/) || 0, fees = Math.abs(v(/fee/) || 0), withheld = Math.abs(v(/withheld|tax/) || 0), total = v(/^total/);
+  if (gross == null || total == null) return null;
+  // "Earnings types": Homes, Resolutions, ... Homes (stays) is rent; the rest is other income.
+  const types = [];
+  const ti = lines.findIndex(l => /^types \|/i.test(l));
+  if (ti >= 0) {
+    for (const l of lines.slice(ti + 1)) {
+      const c = cells(l);
+      if (c.length === 1 && /^\d+$/.test(c[0])) continue; // a footnote mark on its own line
+      if (c.length !== 2 || parseCents(c[1]) == null) break;
+      types.push({ name: c[0].replace(/\d+$/, ''), cents: parseCents(c[1]) });
+    }
+  }
+  const otherTypes = types.filter(t => !/home|stay|experience|service/i.test(t.name) && t.cents);
+  const other = types.length ? otherTypes.reduce((t, x) => t + x.cents, 0) : adj;
+  const ni = lines.findIndex(l => /^nights booked/i.test(l));
+  const nights = ni >= 0 ? Number(cells(lines[ni + 1] || '')[0]) || 0 : 0;
+  const lastDay = new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)), 0)).getUTCDate();
+  const wholeMonth = start.slice(0, 7) === end.slice(0, 7) && start.endsWith('-01') && Number(end.slice(8)) === lastDay;
+  const label = wholeMonth ? `${per[1]} ${per[3]}` : `${per[1]} ${per[2]} – ${per[4]} ${per[5]}, ${per[6]}`;
+  return { start, end, label, gross, adjustments: adj, fees, withheld, total, nights,
+    rent: total - other + withheld, other, otherNames: (types.length ? otherTypes.map(t => t.name) : adj ? ['Adjustments'] : []) };
+}
+
 // ---------- The money model ----------
 
 export function createFinance({ db, config }) {
@@ -269,6 +312,51 @@ export function createFinance({ db, config }) {
     return out;
   }
 
+  // Airbnb's earnings report PDF (Earnings > Get PDF report), usually one month. It has totals only, not
+  // each stay, so it's stored as month rows: rent (with Airbnb's fee) and any resolutions or other types.
+  // Income already in the app for those dates (typed in, or from the CSV) is subtracted, so nothing counts
+  // twice and the month adds up to Airbnb's report. Uploading the same report again changes nothing.
+  function importAirbnbPdf(buf, by) {
+    let lines;
+    try { lines = pdfText(buf); } catch { lines = []; }
+    const r = readEarningsReport(lines);
+    if (!r) return { error: "This doesn't look like Airbnb's earnings report. In Airbnb go to Earnings, pick the month, and tap Get PDF report." };
+    const ref = (k) => `airbnb-pdf:${r.start}:${r.end}:${k}`;
+    const airbnbUids = new Set(db.prepare("SELECT uid FROM bookings WHERE source IS NULL OR source = 'airbnb'").all().map(b => b.uid));
+    const others = db.prepare("SELECT * FROM money WHERE kind='income' AND date BETWEEN ? AND ? AND (source IS NULL OR source != 'airbnb_pdf')").all(r.start, r.end)
+      .filter(m => m.source === 'airbnb_csv' || m.party === 'Airbnb' || (m.booking_uid && airbnbUids.has(m.booking_uid)));
+    const sum = (rows, k) => rows.reduce((t, m) => t + (m[k] || 0), 0);
+    const rentRows = others.filter(m => m.category === 'rent'), otherRows = others.filter(m => m.category !== 'rent');
+    const label = r.label + (r.nights ? ` (${r.nights} night${r.nights === 1 ? '' : 's'} booked)` : '');
+    const partly = (rows) => rows.length ? ` · the part not already entered stay by stay` : '';
+    const want = [
+      { k: 'rent', category: 'rent', amount: r.rent - sum(rentRows, 'amount_cents'), fee: r.fees - sum(rentRows, 'fee_cents'),
+        note: `Airbnb earnings report, ${label}${r.withheld ? ` · includes ${usd(r.withheld)} tax Airbnb withheld` : ''}${partly(rentRows)}` },
+      { k: 'other', category: 'other_income', amount: r.other - sum(otherRows, 'amount_cents'), fee: 0,
+        note: `${r.otherNames.join(', ') || 'Adjustments'} from Airbnb's earnings report, ${r.label}${partly(otherRows)}` },
+    ];
+    const out = { added: 0, updated: 0, already: 0, removed: 0, report: r };
+    for (const w of want) {
+      const have = db.prepare('SELECT * FROM money WHERE ext_ref = ?').get(ref(w.k));
+      if (!w.amount && !w.fee) { if (have) { remove(have.id); out.removed++; } continue; }
+      const fee = w.fee || null;
+      if (have) {
+        if (have.amount_cents === w.amount && (have.fee_cents || null) === fee && have.date === r.end) { out.already++; continue; }
+        db.prepare('UPDATE money SET date=?, amount_cents=?, fee_cents=?, note=?, updated_at=? WHERE id=?').run(r.end, w.amount, fee, w.note, now(), have.id);
+        out.updated++;
+      } else {
+        add({ kind: 'income', date: r.end, amount_cents: w.amount, fee_cents: fee, category: w.category, party: 'Airbnb', note: w.note,
+          method: 'Bank transfer', source: 'airbnb_pdf', ext_ref: ref(w.k) }, by);
+        out.added++;
+      }
+    }
+    return out;
+  }
+
+  // Stay check-in dates covered by an imported monthly report, so they aren't flagged as missing income.
+  const reportPeriods = () => db.prepare("SELECT DISTINCT ext_ref FROM money WHERE source='airbnb_pdf'").all()
+    .map(m => m.ext_ref.split(':')).map(([, start, end]) => ({ start, end }));
+
   // Everything for one year, as the summary, lists and CPA files need it.
   function year(y) {
     y = String(y);
@@ -314,7 +402,9 @@ export function createFinance({ db, config }) {
         const rows = db.prepare("SELECT * FROM money WHERE kind='income' AND booking_uid=? ORDER BY date").all(b.uid);
         return { b, rows, received: rows.reduce((t, r) => t + r.amount_cents, 0), fee: rows.reduce((t, r) => t + (r.fee_cents || 0), 0) };
       });
-    const missing = stays.filter(s => !s.rows.length && s.b.status === 'active' && s.b.check_in <= today());
+    const periods = reportPeriods();
+    for (const s of stays) s.inReport = periods.some(p => s.b.check_in >= p.start && s.b.check_in <= p.end);
+    const missing = stays.filter(s => !s.rows.length && !s.inReport && s.b.status === 'active' && s.b.check_in <= today());
     return { year: y, entries, income, expenses, gross, fees, byCat, spent, net: gross - spent, months, rentedNights, personalNights, stays, missing };
   }
 
@@ -324,7 +414,7 @@ export function createFinance({ db, config }) {
     return [...new Set([today().slice(0, 4), ...ys])].sort().reverse();
   };
 
-  return { receiptsDir, saveReceipts, removeReceipt, receiptFile, receiptsFor, receiptsForCleaning, fromForm, add, update, remove, get, importAirbnbCsv, year, years };
+  return { receiptsDir, saveReceipts, removeReceipt, receiptFile, receiptsFor, receiptsForCleaning, fromForm, add, update, remove, get, importAirbnbCsv, importAirbnbPdf, year, years };
 }
 
 // ---------- Pages ----------
@@ -355,8 +445,8 @@ export function financePage({ config, db, who, fin, year, flash = '' }) {
     const b = s.b, past = b.check_in <= todayIn(config.timezone);
     const status = b.status !== 'active' ? 'Cancelled' : '';
     return `<tr><td><b>${h(guestLabel(b))}</b>${status ? ` <span class="tag none">${status}</span>` : ''}<div class="sub">${h(prettyDate(b.check_in))} to ${h(prettyDate(b.check_out))}</div></td>
-<td class="num">${s.rows.length ? `${usd(s.received)}${s.fee ? `<div class="sub">+ ${usd(s.fee)} Airbnb fee</div>` : ''}` : past ? `<a class="btn ghost small" href="/money/new?kind=income&stay=${encodeURIComponent(b.uid)}">Add amount</a>` : '<span class="sub">Upcoming</span>'}
-${s.rows.length ? `<div class="sub">${s.rows.map(r => `<a href="/money/${r.id}">${r.source === 'airbnb_csv' ? 'from Airbnb' : 'edit'}</a>`).join(' · ')}</div>` : ''}</td></tr>`;
+<td class="num">${s.rows.length ? `${usd(s.received)}${s.fee ? `<div class="sub">+ ${usd(s.fee)} Airbnb fee</div>` : ''}` : s.inReport ? '<span class="sub">In Airbnb\'s monthly report</span>' : past ? `<a class="btn ghost small" href="/money/new?kind=income&stay=${encodeURIComponent(b.uid)}">Add amount</a>` : '<span class="sub">Upcoming</span>'}
+${s.rows.length ? `<div class="sub">${s.rows.map(r => `<a href="/money/${r.id}">${r.source === 'airbnb_csv' || r.source === 'airbnb_pdf' ? 'from Airbnb' : 'edit'}</a>`).join(' · ')}</div>` : ''}</td></tr>`;
   }).join('');
   const otherIncome = Y.income.filter(e => !e.booking_uid);
   const expenseRows = Y.expenses.slice().reverse().map(entryRow).join('');
@@ -381,12 +471,12 @@ ${otherIncome.length ? `<div class="h3">Other income</div><table>${otherIncome.m
 ${noReceipt ? `<p class="sub">${noReceipt} without a receipt. Tap one to add a photo.</p>` : ''}
 ${expenseRows ? `<table style="margin-top:8px">${expenseRows}</table>` : '<p class="sub">Nothing yet. Add your first expense, and snap the receipt while you have it.</p>'}</div>
 <div class="card noprint" id="import"><h2>Import from Airbnb</h2>
-<p class="sub" style="margin-top:0">Fills in what you received and Airbnb's fee for each stay, and adds missing guest names. Anything already imported is skipped, so import whenever you like.</p>
+<p class="sub" style="margin-top:0">Upload Airbnb's monthly earnings report and the month's income, Airbnb fees and any resolutions are filled in. Uploading a month twice is fine: nothing is counted twice.</p>
 <div class="form-grid">
-<a class="btn" href="${AIRBNB_EARNINGS_URL}" target="_blank" rel="noopener" style="text-align:center">1. Get the CSV from Airbnb</a>
-<form method="post" action="/payments/import" enctype="multipart/form-data"><label class="btn ghost" style="display:block;text-align:center;margin:0">2. Upload it here<input type="file" name="csv" accept=".csv,text/csv" hidden onchange="this.form.submit()"></label></form>
+<a class="btn ghost" href="${AIRBNB_EARNINGS_URL}" target="_blank" rel="noopener" style="text-align:center">1. Open Airbnb Earnings</a>
+<form method="post" action="/payments/import" enctype="multipart/form-data"><label class="btn" style="display:block;text-align:center;margin:0">2. Upload the PDF report<input type="file" name="report" accept="application/pdf,.pdf,text/csv,.csv" hidden onchange="this.form.submit()"></label></form>
 </div>
-<p class="sub" style="margin-bottom:0">Step 1 opens Airbnb's transaction history: tap <b>Export CSV</b> (or <b>Download</b>) for the year. If your phone opens the Airbnb app instead, open the link in Chrome, since the app can't export. If Airbnb has moved the page, it's under <b>Menu &gt; Earnings</b>.</p></div>
+<p class="sub" style="margin-bottom:0">In Airbnb, pick the month and tap <b>Get PDF report</b>. It saves to your phone's Downloads; then tap step 2 and choose it. If your phone opens the Airbnb app instead, the same report is under <b>Menu &gt; Earnings</b>. The transaction history CSV still works here too, and it fills in each stay and guest name.</p></div>
 <div class="card" id="records"><h2>For your CPA</h2>
 <p>Everything for ${h(Y.year)} in one download: a spreadsheet of every amount with its tax category, a printable summary, and all receipts named by date and payee.</p>
 <div class="row noprint"><a class="btn" href="/payments/package.zip?year=${h(Y.year)}">Download ${h(Y.year)} package (.zip)</a><a class="btn ghost" href="/payments/report?year=${h(Y.year)}">Printable summary</a><a class="btn ghost" href="/payments/ledger.csv?year=${h(Y.year)}" download>Spreadsheet only</a></div>
@@ -409,7 +499,7 @@ export function moneyForm({ config, db, who, fin, kind, entry = null, stayUid = 
   const payer = config.approvers.map(a => `<option ${a.name === (e.paid_by || who) ? 'selected' : ''}>${h(a.name)}</option>`).join('');
   return layout(title, `${header({ config, db, who, active: 'payments' })}
 <div class="card"><p><a href="/payments?year=${h(yr)}#${isIncome ? 'income' : 'expenses'}">&lsaquo; Payments</a></p><h2>${title}</h2>
-${entry?.source === 'airbnb_csv' ? '<p class="sub">Imported from Airbnb. Changes you make here are kept.</p>' : ''}
+${entry?.source === 'airbnb_csv' ? '<p class="sub">Imported from Airbnb. Changes you make here are kept.</p>' : entry?.source === 'airbnb_pdf' ? '<p class="sub">From Airbnb\'s monthly report. Uploading that report again puts back Airbnb\'s numbers.</p>' : ''}
 ${error ? `<p class="flash" style="background:var(--w-missing);color:var(--w-missing-ink)">${h(error)}</p>` : ''}
 <form method="post" action="${action}" enctype="multipart/form-data" data-upload><input type="hidden" name="kind" value="${kind}">
 ${isIncome ? '' : receiptInputs('Receipt (photo or PDF)')}
@@ -554,8 +644,21 @@ export function financeRoutes({ db, config, fin }) {
 
     if (p === '/payments/import') {
       const f = form.files[0];
-      const r = f ? fin.importAirbnbCsv(f.data.toString('utf8'), by) : { error: 'Choose the CSV file from Airbnb first.' };
-      const msg = r.error || `Imported from Airbnb: ${r.added} new, ${r.updated} replaced your typed-in amounts, ${r.already} already here.${r.names ? ` Added ${r.names} guest name${r.names === 1 ? '' : 's'}.` : ''}${r.unmatched ? ` ${r.unmatched} reservation${r.unmatched === 1 ? " didn't" : "s didn't"} match a stay on the calendar and ${r.unmatched === 1 ? 'is' : 'are'} listed under Other income.` : ''}`;
+      let msg;
+      if (f && isPdf(f.data)) {
+        const r = fin.importAirbnbPdf(f.data, by);
+        if (r.error) msg = r.error;
+        else {
+          const R = r.report;
+          msg = r.added || r.updated || r.removed
+            ? `Imported Airbnb's ${R.label} report: ${usd(R.gross)} earned, ${usd(R.fees)} in Airbnb fees${R.other ? `, ${usd(R.other)} in ${R.otherNames.join(' and ').toLowerCase() || 'adjustments'}` : ''}, ${usd(R.total)} paid out.`
+            : `Airbnb's ${R.label} report was already imported. Nothing changed.`;
+        }
+        redirect(res, `/payments?year=${r.report?.end.slice(0, 4) || ''}&flash=${encodeURIComponent(msg)}#income`);
+        return true;
+      }
+      const r = f ? fin.importAirbnbCsv(f.data.toString('utf8'), by) : { error: "Choose Airbnb's PDF report first." };
+      msg = r.error || `Imported from Airbnb: ${r.added} new, ${r.updated} replaced your typed-in amounts, ${r.already} already here.${r.names ? ` Added ${r.names} guest name${r.names === 1 ? '' : 's'}.` : ''}${r.unmatched ? ` ${r.unmatched} reservation${r.unmatched === 1 ? " didn't" : "s didn't"} match a stay on the calendar and ${r.unmatched === 1 ? 'is' : 'are'} listed under Other income.` : ''}`;
       redirect(res, `/payments?flash=${encodeURIComponent(msg)}#income`);
       return true;
     }
