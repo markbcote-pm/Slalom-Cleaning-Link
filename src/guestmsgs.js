@@ -157,12 +157,20 @@ export function fillMessage(template, { booking, config, details, db, days = nul
   }).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// "Open Airbnb": the host inbox. A plain https link opens the Airbnb app on iPhone (and on
+// desktop opens airbnb.com in a new tab). On Android, a link tapped inside the installed
+// home-screen app can land in a browser tab instead of the Airbnb app, so a small script
+// swaps in an intent link that opens the app, falling back to the website if it isn't installed.
+export const AIRBNB_MESSAGES = 'https://www.airbnb.com/hosting/messages';
+export const airbnbButton = (label = 'Open Airbnb', style = '') => `<a class="btn ghost open-airbnb" href="${AIRBNB_MESSAGES}" target="_blank" rel="noopener"${style ? ` style="${style}"` : ''}>${label}</a>`;
+export const airbnbScript = `<script>if(/Android/i.test(navigator.userAgent))document.querySelectorAll('a.open-airbnb').forEach(a=>{const u=new URL(a.href);a.href='intent://'+u.host+u.pathname+'#Intent;scheme=https;package=com.airbnb.android;S.browser_fallback_url='+encodeURIComponent(u.href)+';end';a.removeAttribute('target');});</script>`;
+
 export function guestMessagesPage({ db, config, header, layout, flash = '', edit = false, days = null }) {
   const today = todayIn(config.timezone);
   const s = guestSettings(db);
   const stays = db.prepare("SELECT * FROM bookings WHERE status='active' AND source != 'personal' AND check_out >= ? AND check_in <= ? ORDER BY check_in").all(today, addDays(today, 90));
   const missing = DETAILS.filter(([k]) => !s.details[k]).map(([, label]) => label);
-  const block = (id, title, text) => `<div class="gm"><div class="gm-head"><b>${h(title)}</b><button type="button" class="copy" data-for="${id}">Copy</button></div>
+  const block = (id, title, text) => `<div class="gm"><div class="gm-head"><b>${h(title)}</b><span class="gm-btns"><button type="button" class="copy" data-for="${id}">Copy</button>${airbnbButton()}</span></div>
 <textarea id="${id}" readonly rows="6">${h(text)}</textarea></div>`;
   const cards = stays.map(b => {
     const now = b.check_in <= today ? ' <span class="pill">Here now</span>' : '';
@@ -183,8 +191,8 @@ ${DETAILS.map(([k, label]) => `<label>${h(label)}<input name="${h(k)}" value="${
 <label>Check-out message<textarea name="checkout" rows="10">${h(s.checkout)}</textarea></label>
 <label>Snow paragraph ({snow}: used November to April, or any time snow is forecast during the stay)<textarea name="snow" rows="5">${h(s.snow)}</textarea></label>
 <div class="dialog-actions"><button>Save</button></div></form></details></div>
-<style>.gm{margin-top:10px}.gm-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}.gm textarea{width:100%;font:inherit;font-size:14px}label{display:block;margin:8px 0}label input,label textarea{display:block;width:100%;margin-top:4px;font:inherit}</style>
-<script>document.querySelectorAll('button.copy').forEach(b=>b.addEventListener('click',async()=>{const t=document.getElementById(b.dataset.for);try{await navigator.clipboard.writeText(t.value)}catch{t.select();document.execCommand('copy')}const o=b.textContent;b.textContent='Copied!';setTimeout(()=>b.textContent=o,2000);}));</script>`);
+<style>.gm{margin-top:10px}.gm-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;flex-wrap:wrap}.gm-btns{display:flex;gap:6px}.gm textarea{width:100%;font:inherit;font-size:14px}label{display:block;margin:8px 0}label input,label textarea{display:block;width:100%;margin-top:4px;font:inherit}</style>
+<script>document.querySelectorAll('button.copy').forEach(b=>b.addEventListener('click',async()=>{const t=document.getElementById(b.dataset.for);try{await navigator.clipboard.writeText(t.value)}catch{t.select();document.execCommand('copy')}const o=b.textContent;b.textContent='Copied!';setTimeout(()=>b.textContent=o,2000);}));</script>${airbnbScript}`);
 }
 
 // One message, ready to paste: what the 9 AM / 6 PM alert opens.
@@ -192,15 +200,14 @@ export function guestMessagePage({ db, config, layout, header, booking, which, d
   const s = guestSettings(db);
   const text = fillMessage(which === 'in' ? s.checkin : s.checkout, { booking, config, details: s.details, db, days, snow: s.snow });
   const res = (booking.description || '').match(/https:\/\/www\.airbnb\.com\/hosting\/reservations\/details\/[A-Z0-9]+/i)?.[0];
-  const airbnb = res || 'https://www.airbnb.com/hosting/messages';
   return layout(`${which === 'in' ? 'Check-in' : 'Check-out'} message`, `${header}
 <div class="card"><h2>${which === 'in' ? 'Check-in' : 'Check-out'} message for ${h(booking.guest_name || 'your guests')}</h2>
 <p class="muted">${h(prettyDate(booking.check_in))} to ${h(prettyDate(booking.check_out))}. Copy it, then open Airbnb and paste it into your chat with them.</p>
-<p><button type="button" id="copy" style="width:100%;padding:14px;font-size:17px">Copy message</button></p>
-<p><a class="btn ghost" style="display:block;text-align:center" href="${h(airbnb)}">Open ${res ? 'this reservation' : 'messages'} in Airbnb</a></p>
+<p style="display:flex;gap:8px"><button type="button" id="copy" style="flex:1;padding:14px;font-size:17px">Copy message</button>${airbnbButton('Open Airbnb', 'flex:1;padding:14px;font-size:17px;text-align:center')}</p>
+${res ? `<p class="muted">Or open <a href="${h(res)}" target="_blank" rel="noopener">this reservation</a> in Airbnb.</p>` : ''}
 <textarea id="msg" rows="18" style="width:100%;font:inherit;font-size:14px">${h(text)}</textarea>
 <p class="muted">You can tweak the words above before copying. To change the message for every stay, use Edit messages on the <a href="/guest-messages#edit">Guest messages</a> tab.</p></div>
-<script>document.getElementById('copy').addEventListener('click',async e=>{const t=document.getElementById('msg');try{await navigator.clipboard.writeText(t.value)}catch{t.select();document.execCommand('copy')}e.target.textContent='Copied! Now paste it in Airbnb';setTimeout(()=>e.target.textContent='Copy message',3000);});</script>`);
+<script>document.getElementById('copy').addEventListener('click',async e=>{const t=document.getElementById('msg');try{await navigator.clipboard.writeText(t.value)}catch{t.select();document.execCommand('copy')}e.target.textContent='Copied! Now paste it in Airbnb';setTimeout(()=>e.target.textContent='Copy message',3000);});</script>${airbnbScript}`);
 }
 
 // When each alert is due: check-in at 9 AM on arrival day, check-out at 6 PM the evening
