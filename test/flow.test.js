@@ -643,8 +643,9 @@ test('Cleaning states: proposed -> asked after texting -> confirmed; arranged is
     assert.equal(state(p2.id), 'confirmed');
     const { cleaning } = await app.service.addManual('2026-11-25', '', 'Mark', { alreadyArranged: true });
     assert.equal(state(cleaning.id), 'confirmed');
-    // Can't confirm a date the cleaner hasn't been texted.
-    assert.match(app.service.confirmByCleaner(p1.id, 'Mark').error, /hasn't been texted/);
+    // A date settled in the group text outside the app can still be confirmed by hand.
+    assert.ok(!app.service.confirmByCleaner(p1.id, 'Mark').error);
+    assert.equal(state(p1.id), 'confirmed');
   } finally { app.stop(); }
 });
 
@@ -1761,4 +1762,35 @@ test('Guest messages are personalized: weather, snow, holiday, same-day turnover
     assert.deepEqual(r.sent, ['in:t']);
     assert.equal((await app.guestMessageAlerts(at('2026-11-24T17:35:00Z'))).sent.length, 0);
   } finally { app.stop(); }
+});
+
+test('confirm or move by hand when it was settled in the group text outside the app', async () => {
+  const { app, outbox } = setup();
+  const { cleaning, message } = await app.service.addManual('2027-01-05', '', 'Mark');
+  await app.service.decideGroupMessage(message.token, false, 'Mark'); // "Not sent"
+  assert.notEqual(app.service.get(cleaning.id).group_known_date, '2027-01-05');
+  const r = app.service.confirmByCleaner(cleaning.id, 'Mark');
+  assert.ok(!r.error, r.error);
+  assert.equal(cleaningState(r.cleaning, '2026-12-22'), 'confirmed');
+
+  // A fresh unsent draft is dropped when she's marked confirmed.
+  const second = await app.service.addManual('2027-02-01', '', 'Mark');
+  app.service.confirmByCleaner(second.cleaning.id, 'Mark');
+  assert.equal(app.db.prepare('SELECT status FROM group_messages WHERE id = ?').get(second.message.id).status, 'superseded');
+
+  // Moving with "already agreed" confirms the new day and drafts nothing.
+  const mv = await app.service.move(cleaning.id, '2027-01-06', 'Mark', { agreed: true });
+  assert.ok(!mv.message);
+  assert.equal(cleaningState(app.service.get(cleaning.id), '2026-12-22'), 'confirmed');
+  assert.equal(app.service.get(cleaning.id).group_known_date, '2027-01-06');
+  assert.equal(outbox().length, 0, 'nothing texted');
+
+  // Unchecked, moving still asks before texting the group.
+  const mv2 = await app.service.move(cleaning.id, '2027-01-04', 'Mark');
+  assert.ok(mv2.message);
+
+  // Still waiting for approval: can't be marked confirmed this way.
+  const { app: a2 } = setup();
+  const p = a2.db.prepare("INSERT INTO cleanings (date, status, source, sequence, created_at, updated_at) VALUES ('2027-03-01','awaiting_approval','manual',0,'2026-12-01','2026-12-01')").run();
+  assert.ok(a2.service.confirmByCleaner(Number(p.lastInsertRowid), 'Mark').error);
 });

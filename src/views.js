@@ -468,7 +468,7 @@ function stateBanner(c, config) {
     confirmed: `Confirmed with ${cleaner}.`,
     past: 'This cleaning is in the past.',
   }[st];
-  const btn = st === 'asked' ? `<form method="post" action="/cleanings/${c.id}/confirm"><button>${cleaner} confirmed</button></form>`
+  const btn = st === 'asked' || (st === 'proposed' && c.status === 'approved') ? `<form method="post" action="/cleanings/${c.id}/confirm"><button>${st === 'asked' ? `${cleaner} confirmed` : `${cleaner} already confirmed`}</button></form>`
     : st === 'confirmed' && c.group_known_date === c.date ? `<form method="post" action="/cleanings/${c.id}/unconfirm"><button class="ghost small">Undo confirmed</button></form>` : '';
   return `<div class="state-banner"><span class="chip cs-${st} static">${chipLabel(c, st)}</span><span>${text}</span>${btn}</div>`;
 }
@@ -478,7 +478,7 @@ function stateBanner(c, config) {
 const STEP_LABEL = { 'Payment requested': 'Price quoted' };
 function stepPills(c, service, config, who) {
   const live = !['cancelled', 'declined', 'awaiting_approval'].includes(c.status);
-  const tap = { Approved: c.status === 'awaiting_approval' ? 'approve-dialog' : null, 'Cleaner confirmed': live && (c.group_known_date === c.date || c.cleaner_confirmed_at) && !['completed', 'paid'].includes(c.status) ? 'confirm-dialog' : null,
+  const tap = { Approved: c.status === 'awaiting_approval' ? 'approve-dialog' : null, 'Cleaner confirmed': live && !['completed', 'paid'].includes(c.status) ? 'confirm-dialog' : null,
     Cleaned: live ? 'cleaned-dialog' : null, 'Payment requested': live ? 'quote-dialog' : null, Paid: live ? 'paid-dialog' : null };
   const pills = service.stageOf(c).map(s => {
     const label = h(STEP_LABEL[s.name] || s.name);
@@ -504,7 +504,7 @@ function stepPills(c, service, config, who) {
 ${c.cleaner_confirmed_at
   ? `<dialog id="confirm-dialog"><form method="post" action="/cleanings/${c.id}/unconfirm"><h2>Undo ${cleaner}'s confirmation?</h2><p>${h(prettyDate(c.date))} goes back to waiting on ${cleaner}. Nothing is texted to the group.</p>
 <div class="dialog-actions"><button class="danger">Yes, not confirmed</button>${close}</div></form></dialog>`
-  : `<dialog id="confirm-dialog"><form method="post" action="/cleanings/${c.id}/confirm"><h2>${cleaner} confirmed?</h2><p>Mark that ${cleaner} said yes to ${h(prettyDate(c.date))}.</p>
+  : `<dialog id="confirm-dialog"><form method="post" action="/cleanings/${c.id}/confirm"><h2>${cleaner} confirmed?</h2><p>Mark that ${cleaner} said yes to ${h(prettyDate(c.date))}.${c.group_known_date !== c.date ? ` Use this when it was settled in the group text without the app. Nothing is texted, and any unsent draft for this cleaning is dropped.` : ''}</p>
 <div class="dialog-actions"><button>Yes, ${cleaner} confirmed</button>${close}</div></form></dialog>`}
 <dialog id="cleaned-dialog"><form method="post" action="/cleanings/${c.id}/cleaned"><h2>${done ? 'Cleaned' : 'Mark as cleaned?'}</h2>
 <p>${done ? `${h(prettyDate(c.date))} is marked as cleaned.` : `Mark the ${h(prettyDate(c.date))} cleaning as done.`}${c.date > today && !done ? ' <span class="warn">This date is still ahead.</span>' : ''}</p>
@@ -523,6 +523,17 @@ ${c.status === 'paid' ? `<p><b>${money(c.amount_cents)}</b> paid ${h(prettyDate(
 document.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => document.getElementById(b.dataset.open).showModal()));
 document.querySelectorAll('dialog [data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close()));
 </script>`;
+}
+
+// Change the day of a cleaning from its own page. If the new day was already worked out with
+// the cleaner in the group text, tick the box: it's marked confirmed and nothing is drafted.
+function moveForm(c, config) {
+  if (['cancelled', 'declined', 'completed', 'paid'].includes(c.status)) return '';
+  const cleaner = h(config.cleaner?.name || 'the cleaner');
+  const agreed = c.status === 'approved' ? `<label style="display:flex;gap:6px;align-items:center;font-weight:normal"><input type="checkbox" name="agreed" value="1" checked> ${cleaner} already agreed to this day in the group text</label>` : '';
+  return `<form method="post" action="/cleanings/${c.id}/move" style="margin-top:12px"><div class="h3">Change the date</div>
+<div class="row" style="flex-wrap:wrap;gap:8px;align-items:center"><input type="date" name="date" value="${c.date}" required><button class="ghost">Save date</button></div>${agreed}
+<p class="muted" style="font-size:12px;margin:4px 0 0">${c.status === 'approved' ? `With the box ticked, nothing is texted and it's marked confirmed. Untick it to get a text for the group to approve first.` : 'Nothing is texted.'}</p></form>`;
 }
 
 function paymentRow(c, config) {
@@ -552,7 +563,8 @@ ${paymentRow(c, config)}
 ${['completed', 'paid'].includes(c.status) ? `<div class="h3">Payment receipts</div>${receiptStrip(receipts, { deletable: true, back: `/cleanings/${c.id}` })}
 <form method="post" action="/cleanings/${c.id}/receipt" enctype="multipart/form-data" data-upload data-autosubmit>${receiptInputs(receipts.length ? 'Add another (Venmo screenshot, invoice)' : 'Add a Venmo screenshot or invoice')}</form>` : ''}
 <table style="margin-top:10px"><tr><th>After the stay of</th><td>${stayText(stay)}</td></tr><tr><th>Before the stay of</th><td>${stayText(nextStay)}</td></tr>
-${c.note ? `<tr><th>Note</th><td>${h(c.note)}</td></tr>` : ''}</table></div>
+${c.note ? `<tr><th>Note</th><td>${h(c.note)}</td></tr>` : ''}</table>
+${moveForm(c, config)}</div>
 ${photosCard(c, photos, photosLink, nextStay)}
 <div class="card"><h2>Notes</h2>${notes.length ? `<ul class="notes">${notes.map(n => noteItem(n, { config, cleanings, showCleaning: false })).join('')}</ul>` : '<p class="muted">No notes for this cleaning yet.</p>'}
 <h2 style="margin-top:14px">Add a note</h2>${addNoteForm(config, cleanings, c.id)}</div>

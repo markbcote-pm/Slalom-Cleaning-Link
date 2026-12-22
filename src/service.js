@@ -346,9 +346,13 @@ export function createService({ db, config, notifier }) {
     return { cleaning: c, message: msg, replaced, conflict };
   }
 
-  async function move(id, newDate, by, { fromAirbnb = false } = {}) {
+  async function move(id, newDate, by, { fromAirbnb = false, agreed = false } = {}) {
     const c = get(id);
-    if (!c || c.date === newDate) return { cleaning: c };
+    if (!c || c.date === newDate) {
+      // Same day, but the cleaner agreed to it: just record that.
+      if (c && agreed && ['approved', 'completed'].includes(c.status)) return confirmByCleaner(id, by);
+      return { cleaning: c };
+    }
     const old = c.date;
     let moved = update(id, { date: newDate, sequence: c.sequence + 1, cleaner_confirmed_at: null });
     logEvent(id, 'Moved', `${prettyDate(old)} to ${prettyDate(newDate)}${fromAirbnb ? ' (Airbnb dates changed)' : ` by ${by}`}`);
@@ -357,6 +361,11 @@ export function createService({ db, config, notifier }) {
       return { cleaning: moved };
     }
     if (!['approved', 'completed'].includes(c.status)) return { cleaning: moved };
+    if (agreed) {
+      // The new day was already worked out with the cleaner in the group text: no draft.
+      confirmByCleaner(id, by);
+      return { cleaning: get(id), agreed: true };
+    }
     if (!c.group_known_date) return { cleaning: moved }; // group never heard about it, nothing to correct
     const body = `CLEANING DATE CHANGED: was ${prettyDate(c.group_known_date)}, now ${describe(moved)}`;
     const msg = await askAboutGroupMessage(moved, 'moved', body, { askBy: fromAirbnb ? 'text' : 'dashboard' });
@@ -413,7 +422,14 @@ export function createService({ db, config, notifier }) {
     const c = get(id);
     if (!c) return { error: 'Cleaning not found.' };
     if (yes) {
-      if (c.group_known_date !== c.date) return { error: `${config.cleaner?.name || 'The cleaner'} hasn't been texted this date yet.` };
+      if (c.group_known_date !== c.date) {
+        // Settled in the group text without the app's draft (e.g. typed by hand on the phone).
+        // Count her as told about this date, and drop any draft still waiting to go out.
+        if (!['approved', 'completed'].includes(c.status)) return { error: 'Approve this cleaning first.' };
+        db.prepare("UPDATE group_messages SET status='superseded' WHERE cleaning_id = ? AND status='pending'").run(id);
+        update(id, { group_known_date: c.date });
+        logEvent(id, 'Cleaner texted', `Arranged in the group text outside the app (marked by ${by})`);
+      }
       update(id, { cleaner_confirmed_at: nowIso() });
       logEvent(id, 'Cleaner confirmed', `Marked by ${by}`);
     } else {
