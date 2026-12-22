@@ -550,7 +550,7 @@ export function createApp(config, deps = {}) {
     if (m) {
       const r = service.confirmByCleaner(Number(m[1]), who, m[2] === 'confirm');
       const back = body.get('back') === 'inbox' ? '/inbox' : `/cleanings/${m[1]}`;
-      return redirect(res, r.error ? `/cleanings/${m[1]}` : back);
+      return redirect(res, r.error ? `/cleanings/${m[1]}?flash=${encodeURIComponent(r.error)}` : back);
     }
     m = p.match(/^\/cleanings\/(\d+)\/delete$/);
     if (m) {
@@ -575,7 +575,9 @@ export function createApp(config, deps = {}) {
       if (m[2] === 'move') {
         const date = body.get('date');
         if (!isDate(date)) return after(req, res, '/?flash=Pick+a+date');
-        r = await service.move(id, date, who);
+        r = await service.move(id, date, who, { agreed: body.get('agreed') === '1' });
+        if (r.error) return after(req, res, `/cleanings/${id}?flash=${encodeURIComponent(r.error)}`);
+        if (r.agreed || (body.get('agreed') === '1' && !r.message)) return after(req, res, `/cleanings/${id}?flash=${encodeURIComponent(`Set for ${prettyDate(service.get(id).date)} and marked confirmed with ${config.cleaner?.name || 'the cleaner'}. Nothing was texted.`)}`);
       } else if (m[2] === 'cancel') {
         r = await service.cancel(id, who);
       } else {
