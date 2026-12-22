@@ -5,12 +5,25 @@ import { addDays, todayIn } from './dates.js';
 
 const SUPPLY_WORDS = /\b(out of|ran out|running low|low on|need(s)? more|not enough|almost out|restock|replace|replacement|buy|order|we need|need (a|an|new|some))\b/i;
 const SUPPLY_ITEMS = /\b(towels?|hand towels?|wash ?cloths?|washcloths?|sheets?|linens?|pillow ?cases?|toilet paper|tp|paper towels?|soap|shampoo|conditioner|body wash|dish soap|detergent|sponges?|trash bags?|garbage bags?|coffee|filters?|batteries|light ?bulbs?|bulbs?|cleaning supplies|cleaner|bleach|wipes|dishwasher (pods|tabs))\b/i;
-const CONDITION_WORDS = /\b(broke|broken|breaks|damage[d]?|cracked?|chipped|stain(s|ed)?|spill(ed)?|burn(t|ed)?|ripped|torn|hole|dent(ed)?|leak(ing|ed)?|missing|stolen|took|dirty|filthy|gross|disgusting|mess(y)?|trashed|smell(s|ed|y)?|smok(e|ed|ing)|vomit|pee|urine|pet hair|dog hair|cat hair|party|extra cleaning|took (me )?longer|hours? (longer|extra)|left (a|the)|garbage everywhere)\b/i;
+// Words that mean a guest left damage or a real mess worth raising with Airbnb. Kept narrow on
+// purpose: everyday cleaning talk ("I took the dirty towels", "left the key", "spilled shampoo I
+// missed", "a bear can mess up a house") used to flag ordinary stays.
+const CONDITION_WORDS = /\b(broke|broken|damaged?|damages|cracked|chipped|shattered|stain(s|ed)?|ripped|torn|stolen|filthy|disgusting|trashed|vomit|puke|urine|pee (on|in)|pet hair|dog hair|cat hair|(really|very|so|super|extremely|incredibly) (dirty|messy|gross)|(huge|big|massive|terrible|awful) mess|left (a|it a|the place a) mess|mess (everywhere|all over)|garbage everywhere|trash everywhere|smok(ed|ing) (inside|in the)|smell(s|ed)? (like|of) (smoke|weed|pot|cigarettes?|pee|urine|vomit)|cigarettes?|burn (mark|hole)s?|scorch(ed)?|(hole|dent|gouge)s? in (the|a|one of the) (wall|door|screen|couch|sofa|chair|table|sheet|mattress|carpet|rug|floor|ceiling|blanket|comforter|duvet|counter|fridge|car|garage)s?|(had|threw|hosted) a party|partied|extra cleaning|took (me )?(longer|extra)|hours? (longer|extra)|extra hours?|unauthorized|undisclosed (pet|dog|cat)s?)\b/i;
+const NEGATED = /\b(no|not|nothing|never|wasn'?t|weren'?t|isn'?t|aren'?t|didn'?t|without|zero|any)\s+(\w+\s+){0,2}$/i;
+
+// True when a condition word appears that isn't negated ("no damage", "nothing broken").
+function mentionsCondition(text) {
+  const re = new RegExp(CONDITION_WORDS.source, 'gi');
+  for (const m of String(text).matchAll(re)) {
+    if (!NEGATED.test(text.slice(Math.max(0, m.index - 30), m.index))) return true;
+  }
+  return false;
+}
 
 export function classify(text) {
   const tags = [];
   if (SUPPLY_ITEMS.test(text) && (SUPPLY_WORDS.test(text) || /\b(missing|only \d+|none left|no more)\b/i.test(text))) tags.push('supplies');
-  if (CONDITION_WORDS.test(text) && !(tags.includes('supplies') && !/\b(broke|broken|damage|stain|dirty|mess|smell|smok|vomit|party|trashed)/i.test(text))) tags.push('condition');
+  if (mentionsCondition(text)) tags.push('condition');
   return tags;
 }
 
@@ -51,6 +64,19 @@ export function createNotes({ db, config }) {
     return config.groupMembers.find(p => p.phone && digits(p.phone) === digits(phone))?.name || phone || 'Unknown';
   }
 
+  const fromCleaner = (name) => !!config.cleaner && String(name || '').toLowerCase() === config.cleaner.name.toLowerCase();
+
+  // Earlier versions flagged stays from texts by anyone and on everyday words. Clear the open
+  // flags on texts that today's rules wouldn't flag, once. Notes typed in the app are left alone.
+  if (!db.prepare("SELECT 1 FROM meta WHERE key = 'notes:recheck-condition-v1'").get()) {
+    for (const n of db.prepare("SELECT * FROM notes WHERE followup = 'open' AND source IN ('group','sms')").all()) {
+      if (fromCleaner(n.author) && classify(n.body).includes('condition')) continue;
+      const tags = (n.tags || '').split(',').filter(t => t && t !== 'condition').join(',');
+      db.prepare('UPDATE notes SET tags = ?, followup = NULL WHERE id = ?').run(tags, n.id);
+    }
+    db.prepare("INSERT INTO meta (key, value) VALUES ('notes:recheck-condition-v1', ?)").run(new Date().toISOString());
+  }
+
   function add({ body, author, phone = null, at = now(), source = 'manual', cleaningId = null, tags = null }) {
     body = String(body || '').trim().slice(0, 2000);
     if (!body) return null;
@@ -58,10 +84,9 @@ export function createNotes({ db, config }) {
     const cleaning = cleaningId ? db.prepare('SELECT * FROM cleanings WHERE id = ?').get(cleaningId) : auto.cleaning;
     const booking = cleaningId ? priorStay(db, cleaning.date) : auto.booking;
     // Only the cleaner's texts are sorted automatically, so a reply like "thanks, I'll order
-    // towels" from Mark or Danielle doesn't create a second to-do.
-    const name = author || personByPhone(phone);
-    const fromOwner = config.approvers.some(a => a.name === name);
-    const t = tags ?? (fromOwner ? [] : classify(body));
+    // towels" from Mark or Danielle doesn't create a second to-do, and a text from anyone else
+    // the phone forwards (friends, deliveries, other threads) never flags a stay.
+    const t = tags ?? (fromCleaner(author || personByPhone(phone)) ? classify(body) : []);
     const r = db.prepare(`INSERT INTO notes (at, author, phone, body, source, cleaning_id, booking_uid, tags, followup, created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?)`).run(at, author || personByPhone(phone), phone, body, source, cleaning?.id ?? null,
       booking?.uid ?? null, t.join(','), t.includes('condition') ? 'open' : null, now());
