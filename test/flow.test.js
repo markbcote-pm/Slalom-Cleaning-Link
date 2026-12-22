@@ -282,6 +282,60 @@ test('classifies cleaner notes', () => {
   assert.deepEqual(classify('All done! See you Friday'), []);
 });
 
+test('everyday cleaning talk does not flag a stay for Airbnb', () => {
+  for (const text of [
+    'I took the dirty towels home to wash',
+    'I left the key in the lockbox',
+    'Took out the garbage and recycling',
+    "I'm missing my mop, did I leave it there?",
+    'I missed some shampoo spilled on the shower wall',
+    'A bear can mess the inside of a house really quick',
+    'Smells great in here now',
+    'No damage, everything looks good',
+    'Nothing broken, they were great guests',
+    "They didn't leave a mess at all",
+    'Going to a holiday party tonight so I will come early',
+    'There is a hole in my schedule Thursday if you need me',
+    'Put the dirty sheets in the washer',
+  ]) assert.deepEqual(classify(text), [], text);
+  for (const text of [
+    'The coffee table is cracked',
+    'Red wine stain on the couch',
+    'Smelled like smoke in the bedroom',
+    'They had a party, huge mess',
+    'Took me longer, it was really dirty',
+    'Found a burn mark on the counter',
+  ]) assert.deepEqual(classify(text), ['condition'], text);
+});
+
+test("only the cleaner's texts flag a stay; other forwarded texts never do", async () => {
+  const { app, sync } = setup();
+  await sync([['s1', '2026-11-05', '2026-11-08']]);
+  const friend = app.notes.add({ body: 'Guests broke a lamp lol', author: 'Some Friend', at: '2026-11-08T22:00:00Z', source: 'group' });
+  assert.equal(friend.followup, null);
+  const owner = app.notes.add({ body: 'The lamp is broken', phone: '+15550000001', at: '2026-11-08T22:00:00Z', source: 'group' });
+  assert.equal(owner.followup, null);
+  const cleaner = app.notes.add({ body: 'Guests broke a lamp', phone: '+15550000003', at: '2026-11-08T22:00:00Z', source: 'group' });
+  assert.equal(cleaner.followup, 'open');
+});
+
+test('old false flags are cleared once on start; real ones stay', async () => {
+  const { app, config } = setup();
+  const ins = app.db.prepare("INSERT INTO notes (at, author, body, source, tags, followup, created_at) VALUES ('2026-12-14T20:00:00Z', ?, ?, ?, 'condition', 'open', 'x')");
+  const bad1 = Number(ins.run('Rosa', 'I left the key and took the dirty towels', 'group').lastInsertRowid);
+  const bad2 = Number(ins.run('Some Friend', 'Guests broke a lamp', 'group').lastInsertRowid);
+  const real = Number(ins.run('Rosa', 'Guests broke a lamp', 'group').lastInsertRowid);
+  const typed = Number(ins.run('Mark', 'Check the deck railing', 'manual').lastInsertRowid);
+  app.db.prepare("DELETE FROM meta WHERE key = 'notes:recheck-condition-v1'").run();
+  const { createNotes } = await import('../src/notes.js');
+  createNotes({ db: app.db, config });
+  const f = (id) => app.db.prepare('SELECT followup FROM notes WHERE id = ?').get(id).followup;
+  assert.equal(f(bad1), null);
+  assert.equal(f(bad2), null);
+  assert.equal(f(real), 'open');
+  assert.equal(f(typed), 'open');
+});
+
 test('notes tie to the right cleaning and stay; supplies become to-dos; damage is flagged', async () => {
   const { app, sync } = setup();
   await sync([['s1', '2026-11-05', '2026-11-08'], ['s2', '2026-11-12', '2026-11-15']]);
