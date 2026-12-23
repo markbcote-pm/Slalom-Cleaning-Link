@@ -42,6 +42,29 @@ Anything can be re-filed by hand, and texts from another thread can be pasted in
 - With `GROUP_MODE=individual`, set the Twilio number's "A message comes in" webhook to `BASE_URL/twilio/sms`.
   Replies to the app's number are saved and passed on to the rest of the group.
 
+## Lodging tax (South Lake Tahoe TOT)
+
+The Taxes tab (`/taxes`) works out each quarter's City of South Lake Tahoe Transient Occupancy Tax return.
+Airbnb doesn't collect this tax inside the city, so the owner files it by the 15th of the month after each quarter
+(next business day if that's a weekend or holiday), even with no rentals.
+
+- **Line 1 (gross rent)** is what guests paid: the quarter's rental income before Airbnb's host fee (the listing uses Airbnb's host-only fee, so guests pay no separate service fee) (income entries dated in the quarter,
+  typed in or imported from Airbnb). Damage claims and other non-rent income aren't counted. Lines 5 and 6 are 10% and 2%.
+- **Line 11 (nights per month)** comes from the stays on the calendar; your own stays aren't counted.
+- Any number can be typed in by hand under "Change a number". Penalties and interest are added if it's late.
+- **The city's PDF:** upload the form the city emails each quarter. The app reads its period, account number and PIN,
+  and writes the numbers onto it (Open filled form). The original form is kept as is; the answers are added on top.
+- **Online filing:** the quarter page links to southlaketahoe.hdlgov.com with Copy buttons for the account, PIN and each line.
+- **Log it as paid** with the date, amount, confirmation number and receipt. It's added to Payments as a
+  property & occupancy tax expense, and the form's "For your records" stub is filled in.
+- **Gmail link (optional, set up once on the Taxes tab):** a Google Apps Script in the owner's own Gmail sends Airbnb's
+  booking, payout and cancellation emails, and the city's quarterly TOT email, to `POST /airbnb/gmail?key=...` every hour.
+  Each payout becomes an income entry (payout plus Airbnb's host fee = what the guest paid), booking emails fill in guest
+  names, and the city's PDF is saved as that quarter's form. Monthly Airbnb uploads aren't needed. A monthly report row
+  already imported for those dates is reduced so nothing counts twice; a later CSV import replaces the email rows.
+- **Reminders** (push and text to the approvers) when a quarter's return is ready, a week before it's due, and on the
+  due date, until it's logged as paid. Quarters before Oct–Dec 2026 show as "Not logged" rather than past due.
+
 ## Run it locally (test mode, nothing is really sent)
 
     cp .env.example .env      # fill in at least ADMIN_PASSWORD and AIRBNB_ICAL_URL

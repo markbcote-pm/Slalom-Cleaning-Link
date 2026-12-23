@@ -3,7 +3,7 @@
 // Returns the page text as lines, top to bottom, with cells on a line separated by " | ".
 import zlib from 'node:zlib';
 
-function objects(buf) {
+export function objects(buf) {
   const s = buf.toString('latin1');
   const out = new Map();
   const re = /(\d+)\s+0\s+obj\b/g; let m;
@@ -79,8 +79,11 @@ function runContent(content, fonts) {
   const s = content.toString('latin1');
   const items = [], stack = [];
   let tm = [1, 0, 0, 1, 0, 0], lm = [1, 0, 0, 1, 0, 0], leading = 0, font = null, size = 1;
+  // The graphics transform (cm, saved and restored by q/Q), so dx/dy are where text lands on the page.
+  let ctm = [1, 0, 0, 1, 0, 0]; const saved = [];
+  const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
   const setLine = (tx, ty) => { lm = [lm[0], lm[1], lm[2], lm[3], lm[4] + tx * lm[0] + ty * lm[2], lm[5] + tx * lm[1] + ty * lm[3]]; tm = lm.slice(); };
-  const show = (str) => { if (str) { items.push({ x: tm[4], y: tm[5], size: size * Math.abs(tm[3] || tm[0] || 1), text: str }); tm = tm.slice(); tm[4] += str.length * size * 0.5 * tm[0]; } };
+  const show = (str) => { if (str) { items.push({ x: tm[4], y: tm[5], dx: tm[4] * ctm[0] + tm[5] * ctm[2] + ctm[4], dy: tm[4] * ctm[1] + tm[5] * ctm[3] + ctm[5], size: size * Math.abs(tm[3] || tm[0] || 1), text: str }); tm = tm.slice(); tm[4] += str.length * size * 0.5 * tm[0]; } };
   let i = 0;
   while (i < s.length) {
     const c = s[i];
@@ -107,6 +110,9 @@ function runContent(content, fonts) {
     if (/^[-+]?(\d+\.?\d*|\.\d+)$/.test(tok)) { stack.push(Number(tok)); continue; }
     const nums = (n) => stack.slice(-n).map(Number);
     switch (tok) {
+      case 'q': saved.push(ctm); break;
+      case 'Q': ctm = saved.pop() || [1, 0, 0, 1, 0, 0]; break;
+      case 'cm': ctm = mul(nums(6), ctm); break;
       case 'BT': tm = [1, 0, 0, 1, 0, 0]; lm = tm.slice(); break;
       case 'Tf': { const [nm, sz] = stack.slice(-2); font = fonts.get(nm?.name) || null; size = Number(sz) || 1; break; }
       case 'Tm': { tm = nums(6); lm = tm.slice(); break; }
@@ -129,7 +135,8 @@ function runContent(content, fonts) {
 
 export function isPdf(buf) { return buf && buf.subarray(0, 1024).toString('latin1').includes('%PDF-'); }
 
-export function pdfText(buf) {
+// Each page's text pieces with their position (PDF points, from the bottom left).
+export function pdfPages(buf) {
   const objs = objects(buf);
   const get = (n) => objs.get(n);
   const fontOf = (n) => {
@@ -146,16 +153,23 @@ export function pdfText(buf) {
     for (const [, nm, n] of (fd || '').matchAll(/\/([^\s\/]+)\s+(\d+)\s+0\s+R/g)) fonts.set(nm, fontOf(Number(n)));
     return fonts;
   };
-  const pages = [...objs.entries()].filter(([, o]) => /\/Type\s*\/Page\b/.test(o.dict)).sort((a, b) => a[0] - b[0]);
-  const lines = [];
-  for (const [, page] of pages) {
+  const pageObjs = [...objs.entries()].filter(([, o]) => /\/Type\s*\/Page\b/.test(o.dict)).sort((a, b) => a[0] - b[0]);
+  const pages = [];
+  for (const [, page] of pageObjs) {
     let res = page.dict.match(/\/Resources\s*(<<[\s\S]*>>)/)?.[1] || '';
     const rr = ref(page.dict, 'Resources'); if (rr) res = get(rr)?.dict || res;
     const fonts = fontsIn(res);
     const cRefs = page.dict.match(/\/Contents\s*\[([^\]]*)\]/)?.[1];
     const ids = cRefs ? [...cRefs.matchAll(/(\d+)\s+0\s+R/g)].map(m => Number(m[1])) : [ref(page.dict, 'Contents')].filter(Boolean);
-    const content = Buffer.concat(ids.map(n => get(n)?.stream || Buffer.alloc(0)));
-    const items = runContent(content, fonts).filter(t => t.text.trim());
+    const content = Buffer.concat(ids.flatMap(n => [get(n)?.stream || Buffer.alloc(0), Buffer.from('\n')])); // streams end on a token boundary
+    pages.push(runContent(content, fonts).filter(t => t.text.trim()));
+  }
+  return pages;
+}
+
+export function pdfText(buf) {
+  const lines = [];
+  for (const items of pdfPages(buf)) {
     // Group into lines by height on the page, then left to right.
     items.sort((a, b) => b.y - a.y || a.x - b.x);
     const rows = [];

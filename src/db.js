@@ -131,6 +131,32 @@ CREATE TABLE IF NOT EXISTS money (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+-- City lodging tax (TOT) returns, one per quarter ('2026-Q4'). Amounts are worked out from the money
+-- and bookings tables; these columns hold only what was typed in by hand, the city's form, and the payment.
+CREATE TABLE IF NOT EXISTS tot_returns (
+  period TEXT PRIMARY KEY,
+  gross_cents INTEGER,                            -- Line 1 typed in by hand (NULL = from income)
+  ded30_cents INTEGER, dedfed_cents INTEGER, dedother_cents INTEGER,
+  nights1 INTEGER, nights2 INTEGER, nights3 INTEGER, -- typed in by hand (NULL = from the calendar)
+  note TEXT,
+  template_file TEXT,                             -- the city's PDF for this quarter, under DATA_DIR/tot
+  template_by TEXT,
+  paid_on TEXT, paid_cents INTEGER, method TEXT, confirmation TEXT, paid_by TEXT,
+  money_id INTEGER,                               -- the matching expense on Payments
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+-- Airbnb's booking emails, read from the owner's Gmail (gmailsync.js): what each guest paid.
+CREATE TABLE IF NOT EXISTS airbnb_reservations (
+  code TEXT PRIMARY KEY,                          -- confirmation code, e.g. HMABCD1234
+  guest_name TEXT, check_in TEXT, check_out TEXT, nights INTEGER,
+  guest_paid_cents INTEGER,                       -- the guest's total, as the booking email shows it
+  guest_fee_cents INTEGER,                        -- Airbnb's guest service fee (0 with host-only fees)
+  host_fee_cents INTEGER, host_rate REAL, payout_cents INTEGER,
+  status TEXT NOT NULL DEFAULT 'confirmed',       -- confirmed | paid | cancelled
+  booked_at TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gmail_seen (msg_id TEXT PRIMARY KEY, kind TEXT, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   money_id INTEGER,                               -- an expense or income entry

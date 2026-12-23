@@ -9,7 +9,7 @@ import { createService } from './service.js';
 import { syncAirbnb } from './sync.js';
 import { cleaningFeed } from './feed.js';
 import { isDate, todayIn, prettyDate, localToUtc } from './dates.js';
-import { guestLabel, header, layout, messagePage, approvalPage, groupDecisionPage, dashboard, notesPage, todosPage, cleaningPage, inboxPage, staysPage, paymentsCsv, morePage, loginPage, shareInPage, shareTextPage, guestPhotosPage } from './views.js';
+import { setTabBadge, guestLabel, header, layout, messagePage, approvalPage, groupDecisionPage, dashboard, notesPage, todosPage, cleaningPage, inboxPage, staysPage, paymentsCsv, morePage, loginPage, shareInPage, shareTextPage, guestPhotosPage } from './views.js';
 import { createNotes, validTwilioSignature } from './notes.js';
 import { createPush, SERVICE_WORKER } from './push.js';
 import { createFinance, financeRoutes, readForm, sniff } from './finance.js';
@@ -20,7 +20,15 @@ import { guestMessagesPage, guestMessagePage, saveGuestSettings, dueGuestAlerts,
 import { forecast } from './weather.js';
 import { cleanerPage, cleanerFeed, checkCleanerKey, resetCleanerKey } from './cleanerview.js';
 import { liveStamp } from './live.js';
+import { createLodgingTax, taxRoutes, taxCard, taxBadge } from './lodgingtax.js';
+import { createGmailSync } from './gmailsync.js';
 import { smsInfoPage, privacyPage, termsPage, confirmationText, joinPage } from './policy.js';
+
+async function readJson(req, limit) {
+  const chunks = []; let n = 0;
+  for await (const c of req) { n += c.length; if (n > limit) throw new Error('too big'); chunks.push(c); }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 const ASSETS = {
   '/icon.svg': ['icon.svg', 'image/svg+xml'], '/favicon.ico': ['icon-192.png', 'image/png'],
@@ -54,7 +62,12 @@ export function createApp(config, deps = {}) {
   const photos = createPhotos({ db, config });
   const phoneInbox = createPhoneInbox({ db, config, notes, service, onNote: (n) => textPay.handle(n), clock: deps.clock || (() => Date.now()) });
   const fin = createFinance({ db, config });
-  const financeRoute = financeRoutes({ db, config, fin });
+  const tax = createLodgingTax({ db, config, clock: deps.clock });
+  const gmail = createGmailSync({ db, config, fin, tax });
+  const taxCardHtml = (opts) => { try { return taxCard(tax, tax.today(), opts); } catch (e) { console.error('Lodging tax card:', e.message); return ''; } };
+  const financeRoute = financeRoutes({ db, config, fin, extra: () => taxCardHtml() });
+  const taxRoute = taxRoutes({ db, config, tax, fin, readForm, gmail });
+  setTabBadge('taxes', () => { try { return taxBadge(tax); } catch { return 0; } });
   const sync = async (opts = {}) => {
     const r = await syncAirbnb({ db, config, service, fetchImpl: deps.fetchImpl, ...opts });
     if (r.newBookings?.length || r.changed?.length || r.cancelledBookings?.length || r.arrivals?.length || r.clashes?.length) {
@@ -316,6 +329,16 @@ export function createApp(config, deps = {}) {
       return send(res, 200, guestPhotosPage({ config, cleaning: c, photos: photos.list(c.id), base: `/p/${m[1]}` }));
     }
 
+    // Airbnb's emails (and the city's tax form), sent from the owner's Gmail by a small Apps Script.
+    if (p === '/airbnb/gmail' && req.method === 'POST') {
+      if (!gmail.checkKey(url.searchParams.get('key') || '')) return send(res, 403, JSON.stringify({ error: 'bad key' }), 'application/json');
+      let raw;
+      try { raw = await readJson(req, 40e6); } catch { return send(res, 413, JSON.stringify({ error: 'too big' }), 'application/json'); }
+      let json;
+      try { json = JSON.parse(raw); } catch { return send(res, 400, JSON.stringify({ error: 'not JSON' }), 'application/json'); }
+      return send(res, 200, JSON.stringify(gmail.receive(json)), 'application/json');
+    }
+
     // GROUP_MODE=phone: the phone forwards each group-text notification here (MacroDroid/Tasker).
     if (p === '/phone/inbound' && (req.method === 'POST' || req.method === 'GET')) {
       if (!config.phone.key || !safeEq(url.searchParams.get('key') || '', config.phone.key)) return send(res, 403, JSON.stringify({ error: 'bad key' }), 'application/json');
@@ -385,6 +408,7 @@ export function createApp(config, deps = {}) {
     // Keep "Waiting on you" honest: clear proposals already covered by a confirmed cleaning.
     if (req.method === 'GET' && ['/', '/inbox', '/stays'].includes(p)) service.dropCoveredProposals(who || 'the app');
     // Income, expenses, receipts and the CPA package (reads its own form bodies, including photo uploads).
+    if (await taxRoute({ req, res, p, url, who, send, redirect })) return;
     if (await financeRoute({ req, res, p, url, who, send, redirect })) return;
 
     // ---- Photos and unclear payment texts ----
@@ -456,7 +480,7 @@ export function createApp(config, deps = {}) {
       return send(res, 200, guestMessagePage({ db, config, layout, header: header({ config, db, who, active: 'guestmsgs' }), booking, which: m[2], days: await forecast({ db, config, fetchImpl: deps.weatherFetch || deps.fetchImpl }) }));
     }
     if (req.method === 'POST' && p === '/guest-messages') { saveGuestSettings(db, await readBody(req)); return redirect(res, '/guest-messages?flash=' + encodeURIComponent('Saved.')); }
-    if (req.method === 'GET' && p === '/inbox') return send(res, 200, inboxPage({ config, service, db, who }));
+    if (req.method === 'GET' && p === '/inbox') return send(res, 200, inboxPage({ config, service, db, who, extra: taxCardHtml({ compact: true }) }));
     if (req.method === 'GET' && p === '/stays') return send(res, 200, staysPage({ config, service, db, who, flash: url.searchParams.get('flash') }));
     if (req.method === 'GET' && p === '/payments.csv') {
       const year = /^\d{4}$/.test(url.searchParams.get('year') || '') ? url.searchParams.get('year') : todayIn(config.timezone).slice(0, 4);
@@ -706,6 +730,17 @@ export function createApp(config, deps = {}) {
     return { sent };
   }
 
+  // Lodging tax: when a quarter's return is ready, a week before it's due, and on the due date.
+  async function lodgingTaxAlerts(now) {
+    const sent = [];
+    for (const a of tax.dueAlerts(now)) {
+      try { await push.send({ title: a.title, body: a.body, url: a.url }); } catch (e) { console.error('Push failed:', e.message); }
+      await notifier.approvers(a.title, () => `${a.body} ${(config.baseUrl || '') + a.url}`);
+      sent.push(`${a.key}:${a.stage}`);
+    }
+    return { sent };
+  }
+
   let timer = null;
   function startBackground() {
     const tick = async () => {
@@ -714,13 +749,14 @@ export function createApp(config, deps = {}) {
       try { const r = await push.dailyReminder(); if (r.sent) console.log('Push reminder', r.items.length); } catch (e) { console.error('Push reminder failed:', e.message); }
       try { const r = await missingCleaningAlert(); if (r.alerted?.length) console.log('Missing cleaning alert', r.alerted); } catch (e) { console.error('Missing cleaning alert failed:', e.message); }
       try { const r = await guestMessageAlerts(); if (r.sent.length) console.log('Guest message alerts', r.sent); } catch (e) { console.error('Guest message alert failed:', e.message); }
+      try { const r = await lodgingTaxAlerts(); if (r.sent.length) console.log('Lodging tax alerts', r.sent); } catch (e) { console.error('Lodging tax alert failed:', e.message); }
     };
     tick();
     timer = setInterval(tick, Math.max(5, config.syncMinutes) * 60 * 1000);
   }
   const stop = () => { clearInterval(timer); server.close(); };
 
-  return { server, db, service, notes, phoneInbox, textPay, photos, sync, notifier, push, fin, startBackground, stop, missingCleaningAlert, guestMessageAlerts };
+  return { server, db, service, notes, phoneInbox, textPay, photos, sync, notifier, push, fin, tax, gmail, startBackground, stop, missingCleaningAlert, guestMessageAlerts, lodgingTaxAlerts };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
