@@ -146,6 +146,17 @@ CREATE TABLE IF NOT EXISTS tot_returns (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+-- Airbnb's booking emails, read from the owner's Gmail (gmailsync.js): what each guest paid.
+CREATE TABLE IF NOT EXISTS airbnb_reservations (
+  code TEXT PRIMARY KEY,                          -- confirmation code, e.g. HMABCD1234
+  guest_name TEXT, check_in TEXT, check_out TEXT, nights INTEGER,
+  guest_paid_cents INTEGER,                       -- the guest's total, as the booking email shows it
+  guest_fee_cents INTEGER,                        -- Airbnb's guest service fee (0 with host-only fees)
+  host_fee_cents INTEGER, host_rate REAL, payout_cents INTEGER,
+  status TEXT NOT NULL DEFAULT 'confirmed',       -- confirmed | paid | cancelled
+  booked_at TEXT, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gmail_seen (msg_id TEXT PRIMARY KEY, kind TEXT, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   money_id INTEGER,                               -- an expense or income entry

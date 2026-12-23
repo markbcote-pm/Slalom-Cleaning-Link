@@ -137,9 +137,10 @@ test('Lodging tax: works out the quarter, fills the form, logs the payment, remi
     let page = await get('/taxes/2026-Q4');
     assert.match(page, /data-v="1442\.00"/);
     assert.match(page, /data-v="173\.04"/);
-    assert.match(page, /1 stay below has no income entered yet/);
+    assert.match(page, /1 stay has no income yet/);
     assert.match(page, /southlaketahoe\.hdlgov\.com/);
     assert.match(page, /Upload the city's PDF/);
+    assert.match(page, /stepn">1<\/span>Open the city's site/);
     assert.match(await get('/taxes'), /Oct–Dec 2026[\s\S]*Jul–Sep 2026/);
 
     // No form yet: a clear message, not a broken file.

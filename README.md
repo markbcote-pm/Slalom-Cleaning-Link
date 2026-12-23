@@ -44,7 +44,7 @@ Anything can be re-filed by hand, and texts from another thread can be pasted in
 
 ## Lodging tax (South Lake Tahoe TOT)
 
-Payments > Lodging tax (`/taxes`) works out each quarter's City of South Lake Tahoe Transient Occupancy Tax return.
+The Taxes tab (`/taxes`) works out each quarter's City of South Lake Tahoe Transient Occupancy Tax return.
 Airbnb doesn't collect this tax inside the city, so the owner files it by the 15th of the month after each quarter
 (next business day if that's a weekend or holiday), even with no rentals.
 
@@ -57,6 +57,11 @@ Airbnb doesn't collect this tax inside the city, so the owner files it by the 15
 - **Online filing:** the quarter page links to southlaketahoe.hdlgov.com with Copy buttons for the account, PIN and each line.
 - **Log it as paid** with the date, amount, confirmation number and receipt. It's added to Payments as a
   property & occupancy tax expense, and the form's "For your records" stub is filled in.
+- **Gmail link (optional, set up once on the Taxes tab):** a Google Apps Script in the owner's own Gmail sends Airbnb's
+  booking, payout and cancellation emails, and the city's quarterly TOT email, to `POST /airbnb/gmail?key=...` every hour.
+  Each payout becomes an income entry (payout plus Airbnb's host fee = what the guest paid), booking emails fill in guest
+  names, and the city's PDF is saved as that quarter's form. Monthly Airbnb uploads aren't needed. A monthly report row
+  already imported for those dates is reduced so nothing counts twice; a later CSV import replaces the email rows.
 - **Reminders** (push and text to the approvers) when a quarter's return is ready, a week before it's due, and on the
   due date, until it's logged as paid. Quarters before Oct–Dec 2026 show as "Not logged" rather than past due.
 

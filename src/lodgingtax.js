@@ -368,7 +368,10 @@ const COPY_JS = `<script>document.querySelectorAll('button.copy').forEach(b=>b.a
 const copyBtn = (v) => `<button type="button" class="copy ghost small" data-v="${h(v)}">Copy</button>`;
 const TAX_CSS = `<style>.tag.ok{background:var(--chip);color:var(--chip-ink)}.tag.warnbg{background:var(--pending);color:var(--pending-ink)}.tag.bad{background:var(--tight);color:#fff}
 .lines td{padding:6px 4px}.lines .ln{color:#667;width:2.6em}.lines .num{white-space:nowrap}.lines tr.big td{font-weight:700}.steps{padding-left:20px}.steps li{margin:8px 0}
-.copyrow{display:flex;gap:8px;align-items:center;justify-content:flex-end}</style>`;
+.copyrow{display:flex;gap:8px;align-items:center;justify-content:flex-end}
+.stepn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-size:14px;margin-right:8px}
+.checks{list-style:none;padding:0;margin:8px 0 0}.checks li{margin:4px 0}.checks li.ok{color:var(--accent)}.checks li.todo{color:var(--s-missing);font-weight:600}
+pre.script{white-space:pre-wrap;max-height:180px;overflow:auto;font-size:11px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px}</style>`;
 
 // The small card on Payments (and Waiting on you) for the return that needs doing.
 export function taxCard(tax, asOf, { compact = false, R = tax.current(asOf) } = {}) {
@@ -382,11 +385,38 @@ export function taxCard(tax, asOf, { compact = false, R = tax.current(asOf) } = 
   if (compact && R.status !== 'late' && R.daysToDue > 14) return '';
   return `<div class="card" id="lodging-tax" style="border-left:4px solid ${R.status === 'late' ? 'var(--tight)' : 'var(--s-pending)'}"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Lodging tax: ${h(R.info.label)}</h2>${STATUS[R.status](R)}</div>
 <p style="margin:8px 0"><b>${usd(R.line10)}</b> ${h(when)}. ${R.line1 ? `${usd(R.line1)} rent, ${R.nights.reduce((a, b) => a + b, 0)} nights.` : 'No rent this quarter, but the return is still required.'}</p>
-${R.missing.length ? `<p class="missing-text">${R.missing.length} stay${R.missing.length === 1 ? ' has' : 's have'} no income entered yet, so this is too low. Import Airbnb's report first.</p>` : ''}
+${R.missing.length ? `<p class="missing-text">${R.missing.length} stay${R.missing.length === 1 ? ' has' : 's have'} no income yet, so this may be too low. Open it to see which.</p>` : ''}
 <a class="btn" href="/taxes/${R.key}">File it</a></div>`;
 }
 
-export function taxesPage({ config, db, who, tax, flash = '' }) {
+// 1 on the Taxes tab while a return is due within two weeks or late.
+export function taxBadge(tax) {
+  const R = tax.current();
+  return R && (R.status === 'late' || R.daysToDue <= 14) ? 1 : 0;
+}
+
+function gmailCard(gmail, config) {
+  if (!gmail) return '';
+  const st = gmail.status();
+  const ago = st ? Math.round((Date.now() - Date.parse(st.at)) / 36e5) : null;
+  const stale = st && ago > 26;
+  return `<div class="card noprint" id="gmail"><h2 style="margin-top:0">Automatic: Airbnb income and the city's form ${st && !stale ? '<span class="tag ok">Connected</span>' : st ? '<span class="tag warnbg">Not heard from lately</span>' : '<span class="tag none">Not set up</span>'}</h2>
+${st ? `<p style="margin-top:0">Last check ${ago < 1 ? 'less than an hour' : `${ago} hour${ago === 1 ? '' : 's'}`} ago. So far it has read ${h(gmail.counts().bookings)} booking emails and ${h(gmail.counts().payouts)} payouts${gmail.counts().forms ? `, and ${h(gmail.counts().forms)} city form${gmail.counts().forms === 1 ? '' : 's'}` : ''}.${stale ? ' Open the script at script.google.com and tap Run on setUp again.' : ''}</p>` : ''}
+<p class="sub" ${st ? '' : 'style="margin-top:0"'}>A small script in your own Google account sends Airbnb's booking and payout emails, and the city's quarterly TOT email, to the app every hour. Payouts become income on Payments (what the guest paid, by stay), so Line 1 fills itself and you don't need to upload Airbnb reports. The city's form arrives already filled in. Nothing in your Gmail is changed.</p>
+<details ${st ? '' : 'open'}><summary><b>${st ? 'Set it up again' : 'Set it up once (about 5 minutes, on a computer)'}</b></summary>
+<ol class="steps">
+<li>On a computer, open <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> signed in to the Gmail that gets Airbnb's emails. It opens a new project.</li>
+<li>Select everything in the editor, delete it, and paste this script: ${copyBtn(gmail.script())}
+<pre class="script">${h(gmail.script())}</pre></li>
+<li>Tap the save icon. In the menu next to <b>Run</b>, pick <b>setUp</b>, then tap <b>Run</b>.</li>
+<li>Google asks for permission: tap <b>Review permissions</b>, pick your account, then <b>Advanced</b> &gt; <b>Go to Untitled project</b> &gt; <b>Allow</b>. It's your own script, so Google shows this warning for it.</li>
+<li>Wait about a minute and refresh this page. It should say Connected, and Payments fills in from your past year of Airbnb payouts.</li>
+</ol>
+<form method="post" action="/taxes/gmail/reset" onsubmit="return confirm('Make a new link? The script you pasted stops working until you paste the new one.')"><button class="ghost small">Make a new private link</button></form>
+<p class="sub">The script's link includes a private key, like a password. Don't share it.</p></details></div>`;
+}
+
+export function taxesPage({ config, db, who, tax, gmail, flash = '' }) {
   const asOf = tax.today();
   const list = tax.quarters(asOf).map(k => tax.compute(k, asOf));
   const cur = tax.current(asOf);
@@ -397,15 +427,22 @@ export function taxesPage({ config, db, who, tax, flash = '' }) {
   const rows = list.map(R => `<tr><td><a href="/taxes/${R.key}"><b>${h(R.info.label)}</b></a><div class="sub">Due ${h(prettyDate(R.info.due))}, ${R.info.due.slice(0, 4)}</div></td>
 <td class="num">${R.ended ? usd(R.line10) : `${usd(R.line7)}<div class="sub">so far</div>`}</td>
 <td class="num">${STATUS[R.status](R)}${R.paid ? `<div class="sub">${usd(R.paid.cents)}${R.paid.ref ? ` · #${h(R.paid.ref)}` : ''}</div>` : ''}</td></tr>`).join('');
-  return layout('Lodging tax', `${header({ config, db, who, active: 'payments' })}${TAX_CSS}
+  return layout('Taxes', `${header({ config, db, who, active: 'taxes' })}${TAX_CSS}
 ${flash ? `<div class="flash">${h(flash)}</div>` : ''}
-<p class="sub noprint"><a href="/payments">&larr; Payments</a></p>
 ${cur ? taxCard(tax, asOf, { R: cur }) : ''}
 <div class="card"><h2 style="margin-top:0">Lodging tax (TOT)</h2>
 <div class="kpis">${`<div class="kpi"><span>Paid in ${h(year)}</span><b>${usd(paidYear)}</b></div>`}<div class="kpi ${owed ? 'bad' : ''}"><span>Owed now</span><b>${usd(owed)}</b></div>${open ? `<div class="kpi"><span>${h(open.info.label)} so far</span><b>${usd(open.line7)}</b></div>` : ''}</div>
 <p class="sub">The City of South Lake Tahoe charges 12% of what guests pay for the stay (10% TOT plus 2% Measure P), including cleaning and pet fees. Airbnb doesn't collect it inside the city, so you file every quarter, by the 15th of the month after it ends, even with no rentals.</p>
 ${list.some(R => R.status === 'unlogged') ? '<p class="sub">Paid an earlier quarter before this was in the app? Open it and log the payment so your records are complete.</p>' : ''}
 <table><tr><th>Quarter</th><th class="num">Tax</th><th class="num">Status</th></tr>${rows}</table></div>
+<div class="card"><h2 style="margin-top:0">How it works, four times a year</h2>
+<ol class="steps">
+<li><b>The quarter ends</b> (Mar 31, Jun 30, Sep 30, Dec 31). You get a push and a text that the return is ready, with the amount.</li>
+<li><b>Open it here</b> and follow the numbered steps: sign in on the city's site, copy in the numbers, pay.</li>
+<li><b>Log it</b> with the confirmation number. Reminders stop and it's in your records for your CPA.</li>
+</ol>
+<p class="sub" style="margin-bottom:0">If it isn't logged, you get another reminder a week before the 15th and on the 15th itself.</p></div>
+${gmailCard(gmail, config)}
 ${settingsCard(tax.settings())}${COPY_JS}`);
 }
 
@@ -420,7 +457,7 @@ function settingsCard(s) {
 <div><button>Save</button></div></form></details></div>`;
 }
 
-export function quarterPage({ config, db, who, tax, key, flash = '', error = '' }) {
+export function quarterPage({ config, db, who, tax, gmail, key, flash = '', error = '' }) {
   const R = tax.compute(key);
   const s = tax.settings();
   const I = R.info;
@@ -428,10 +465,11 @@ export function quarterPage({ config, db, who, tax, key, flash = '', error = '' 
 <td class="num">${opts.text ?? usd(cents)}</td><td class="noprint" style="width:1%">${opts.nocopy ? '' : copyBtn(opts.copy ?? plain(cents))}</td></tr>`;
   const nightsTotal = R.nights.reduce((a, b) => a + b, 0);
   const grossSub = R.overridden.gross ? `You typed this in. From your income it's ${usd(R.autoGross)}.`
-    : `${R.income.length} income entr${R.income.length === 1 ? 'y' : 'ies'} dated ${prettyDate(I.start)} to ${prettyDate(I.end)}: the nightly rate plus cleaning and pet fees, before Airbnb's host fee. Your listing uses Airbnb's host-only fee, so guests pay no extra service fee and this is exactly what guests paid (the "Guest paid" total on Airbnb's booking emails).`;
+    : `What guests paid: nightly rate plus cleaning and pet fees (your payouts plus Airbnb's host fee, ${R.income.length} entr${R.income.length === 1 ? 'y' : 'ies'}).`;
   const late = R.late.total ? `<tr><td colspan="4" class="sub">${R.paid ? 'Paid' : `Penalties if paid today, ${h(prettyDate(tax.today()))}:`} ${R.late.months} month${R.late.months === 1 ? '' : 's'} late. The city's site works these out too; go with their total if it differs.</td></tr>` : '';
+  const booked = (b) => { const code = (b.description || '').match(/details\/([A-Z0-9]{6,})/)?.[1]; const r = code && gmail?.reservation(code); return r && r.status !== 'cancelled' && r.guest_paid_cents != null ? r : null; };
   const stayRows = R.stays.map(st => `<tr><td><b>${h(guestLabel(st.b))}</b>${st.long ? ' <span class="tag warnbg">over 30 nights</span>' : ''}<div class="sub">${h(prettyDate(st.b.check_in))} to ${h(prettyDate(st.b.check_out))} · ${st.nights} night${st.nights === 1 ? '' : 's'} this quarter</div></td>
-<td class="num">${st.rows.length ? usd(st.gross) : R.missing.includes(st) ? `<a class="btn ghost small" href="/money/new?kind=income&stay=${encodeURIComponent(st.b.uid)}">Add amount</a>` : '<span class="sub">In a monthly report</span>'}</td></tr>`).join('');
+<td class="num">${st.rows.length ? usd(st.gross) : booked(st.b) ? `<span class="sub">Booked: ${usd(booked(st.b).guest_paid_cents)}<br>payout not in yet</span>` : st.b.check_in > tax.today() ? '<span class="sub">Upcoming</span>' : R.missing.includes(st) ? `<a class="btn ghost small" href="/money/new?kind=income&stay=${encodeURIComponent(st.b.uid)}">Add amount</a>` : '<span class="sub">In a monthly report</span>'}</td></tr>`).join('');
   const monthOthers = R.income.filter(m => !m.booking_uid);
   const paidForm = `<form method="post" action="/taxes/${key}/paid" enctype="multipart/form-data" class="form-grid" data-upload>
 <label>Date paid<input type="date" name="date" value="${h(R.paid?.date || tax.today())}" required></label>
@@ -442,14 +480,32 @@ export function quarterPage({ config, db, who, tax, key, flash = '', error = '' 
 <div style="grid-column:1/-1">${receiptInputs("The city's receipt or confirmation (photo or PDF)")}</div>
 <div><button>${R.paid ? 'Save changes' : 'Log as filed and paid'}</button></div></form>`;
 
-  return layout(`Lodging tax ${I.label}`, `${header({ config, db, who, active: 'payments' })}${TAX_CSS}
+  const gs = gmail?.status();
+  const ok = (good, text) => `<li class="${good ? 'ok' : 'todo'}">${good ? '✓' : '!'} ${text}</li>`;
+  const ready = R.ended && !R.paid ? `<ul class="checks">
+${ok(!R.missing.length, R.missing.length ? `${R.missing.length} stay${R.missing.length === 1 ? ' has' : 's have'} no income yet, so Line 1 is too low. ${gs ? "Airbnb's payout email for it hasn't come in yet." : `<a href="/payments#import">Import Airbnb's report</a> or connect Gmail on the <a href="/taxes#gmail">Taxes</a> page.`}` : 'Every stay has its income in, so the numbers are complete.')}
+${ok(!!R.template, R.template ? "The city's form is filled in (Step 5)." : `No city form for this quarter yet. ${gs ? 'It comes in on its own when the city emails it.' : 'Upload it in Step 5.'}`)}
+${ok(!!(s.account && s.pin), s.account && s.pin ? 'Your account number and PIN are ready to copy.' : 'Account number or PIN missing: they fill in from the city\'s form.')}
+</ul>` : '';
+  const stepH = (n, t) => `<h2 style="margin-top:0"><span class="stepn">${n}</span>${t}</h2>`;
+  const filing = R.ended && !R.paid;
+
+  return layout(`Lodging tax ${I.label}`, `${header({ config, db, who, active: 'taxes' })}${TAX_CSS}
 ${flash ? `<div class="flash">${h(flash)}</div>` : ''}${error ? `<div class="flash" style="background:var(--w-missing);color:var(--w-missing-ink)">${h(error)}</div>` : ''}
 <p class="sub noprint"><a href="/taxes">&larr; All quarters</a></p>
 <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${h(I.label)} lodging tax</h2>${STATUS[R.status](R)}</div>
 <p style="margin:8px 0">${R.paid ? `Paid <b>${usd(R.paid.cents)}</b> on ${h(prettyDate(R.paid.date))}${R.paid.method ? ` (${h(R.paid.method)})` : ''}${R.paid.ref ? `, confirmation ${h(R.paid.ref)}` : ''}.`
-    : R.ended ? `<b>${usd(R.line10)}</b> due ${h(prettyDate(I.due))}, ${I.due.slice(0, 4)}. The city must <i>receive</i> it by then; postmarks don't count.`
-    : `This quarter isn't over yet. So far: <b>${usd(R.line7)}</b>. The return is due ${h(prettyDate(I.due))}, ${I.due.slice(0, 4)}.`}</p>
-${R.missing.length ? `<p class="missing-text">${R.missing.length} stay${R.missing.length === 1 ? '' : 's'} below ${R.missing.length === 1 ? 'has' : 'have'} no income entered yet, so Line 1 is too low. <a href="/payments#import">Import Airbnb's monthly report</a> for ${h(I.monthNames.filter((m, i) => !R.monthsReported[i]).join(', ') || 'these months')}, or tap Add amount.</p>` : ''}
+    : R.ended ? `<b>${usd(R.line10)}</b> due ${h(prettyDate(I.due))}, ${I.due.slice(0, 4)}. The city must <i>receive</i> it by then; postmarks don't count. Filing online takes about 5 minutes: follow the steps below.`
+    : `This quarter isn't over yet. So far: <b>${usd(R.line7)}</b>. You can file from ${h(prettyDate(addDays(I.end, 1)))}; it's due ${h(prettyDate(I.due))}, ${I.due.slice(0, 4)}.`}</p>
+${ready}</div>
+
+${filing ? `<div class="card noprint">${stepH(1, "Open the city's site and sign in")}
+<p><a class="btn" href="${TOT.portal}" target="_blank" rel="noopener">Open southlaketahoe.hdlgov.com</a></p>
+<div class="copyrow" style="justify-content:flex-start;flex-wrap:wrap">${s.account ? `<span>Account <b>${h(s.account)}</b></span> ${copyBtn(s.account)}` : '<span class="sub">Account number not set yet.</span>'} ${s.pin ? `<span style="margin-left:10px">PIN <b>${h(s.pin)}</b></span> ${copyBtn(s.pin)}` : ''}</div>
+<p class="sub" style="margin-bottom:0">Copy each one here, then paste it on the city's page. Keep this page open in another tab to come back to.</p></div>` : ''}
+
+<div class="card">${filing ? stepH(2, 'Type in these numbers') : '<h2 style="margin-top:0">The numbers</h2>'}
+${filing ? '<p class="sub" style="margin-top:0">Tap Copy next to a line, then paste it into the same line on the city\'s site. Their site may work out the tax lines (5 to 10) for you; they should match these.</p>' : ''}
 <table class="lines">
 ${line('1', 'Gross rent', R.line1, { big: true, sub: grossSub, text: R.line1 ? usd(R.line1) : 'NONE', copy: R.line1 ? plain(R.line1) : '0.00' })}
 ${line('2a', 'Stays over 30 nights (tax not collected)', R.ded30)}
@@ -465,6 +521,7 @@ ${line('10', 'Total due', R.line10, { big: true })}
 ${R.nights.map((n, i) => line(`11${'abc'[i]}`, `Nights rented in ${I.monthNames[i]}`, 0, { text: String(n), copy: String(n), sub: R.overridden.nights[i] ? `You typed this in. The calendar shows ${R.autoNights[i]}.` : '' })).join('')}
 <tr><td></td><td class="sub" colspan="3">${nightsTotal} nights this quarter, from the stays on the calendar (your own stays aren't counted).</td></tr>
 </table>
+<p class="sub">If the site asks: websites showing your calendar: <b>${h(s.websites)}</b> ${copyBtn(s.websites)} · property manager: <b>${h(s.manager)}</b> ${copyBtn(s.manager)}</p>
 <details class="noprint" style="margin-top:10px"><summary>Change a number</summary>
 <form method="post" action="/taxes/${key}/numbers" class="form-grid" style="margin-top:8px">
 <label>Line 1 gross rent<input name="gross" value="${R.overridden.gross ? plain(R.line1) : ''}" placeholder="${plain(R.autoGross)} (from income)" inputmode="decimal"></label>
@@ -475,24 +532,19 @@ ${[0, 1, 2].map(i => `<label>Nights in ${I.monthNames[i]}<input name="nights${i 
 <label style="grid-column:1/-1">Note<input name="note" value="${h(R.row.note || '')}"></label>
 <div><button>Save</button></div><p class="sub" style="grid-column:1/-1;margin:0">Leave a box empty to use the app's number. Deductions need documents uploaded with the return.</p></form></details></div>
 
-${!R.paid && R.ended ? `<div class="card noprint"><h2 style="margin-top:0">File and pay online</h2>
-<ol class="steps">
-<li><a class="btn" href="${TOT.portal}" target="_blank" rel="noopener">Open southlaketahoe.hdlgov.com</a></li>
-<li>Sign in with your account number and PIN:<div class="copyrow" style="justify-content:flex-start;margin-top:6px">${s.account ? `Account <b>${h(s.account)}</b> ${copyBtn(s.account)}` : '<span class="sub">Account number not set yet.</span>'} ${s.pin ? `&nbsp; PIN <b>${h(s.pin)}</b> ${copyBtn(s.pin)}` : ''}</div>${!s.account || !s.pin ? '<div class="sub">Upload the city\'s form below and these fill in on their own, or add them under Your city account.</div>' : ''}</li>
-<li>Enter the numbers above. Each line has a Copy button.</li>
-<li>Pay ${usd(R.line10)} at checkout, then come back and log it below.</li>
-</ol></div>` : ''}
+${filing ? `<div class="card noprint">${stepH(3, 'Pay at checkout')}
+<p style="margin:0">Pay <b>${usd(R.line10)}</b> ${copyBtn(plain(R.line10))} on the city's site (the exact amount; don't round). Save or screenshot the confirmation page.</p></div>` : ''}
 
-<div class="card noprint"><h2 style="margin-top:0">The city's form</h2>
-${R.template ? `<p>Your ${h(I.label)} form is filled in with the numbers above${R.paid ? ' and the payment' : ''}. Keep it for your records, or sign and mail it with a check if you're not filing online.</p>
-<div class="row"><a class="btn" href="/taxes/${key}/form.pdf" target="_blank">Open filled form (PDF)</a><a class="btn ghost" href="/taxes/${key}/form.pdf?download=1">Download</a></div>`
-    : `<p class="sub">The city emails a new form each quarter. Upload this quarter's and the app fills it in for you.</p>`}
-<form method="post" action="/taxes/upload" enctype="multipart/form-data" style="margin-top:10px"><label class="btn ${R.template ? 'ghost' : ''}" style="display:inline-block;margin:0">${R.template ? 'Replace with a new copy' : 'Upload the city\'s PDF'}<input type="file" name="form" accept="application/pdf,.pdf" hidden onchange="this.form.submit()"></label></form></div>
-
-<div class="card noprint" id="paid"><h2 style="margin-top:0">${R.paid ? 'Payment' : 'Log it once it\'s paid'}</h2>
-${R.paid ? `${receiptStrip(db.prepare('SELECT * FROM receipts WHERE money_id = ?').all(R.paid.moneyId || 0), { deletable: true, back: `/taxes/${key}` })}<p class="sub">Also listed on Payments under Property &amp; occupancy taxes, for your CPA.</p>` : '<p class="sub">This adds the payment to Payments as a property &amp; occupancy tax expense, so it\'s in your CPA package.</p>'}
+${R.ended || R.paid ? `<div class="card noprint" id="paid">${R.paid ? '<h2 style="margin-top:0">Payment</h2>' : stepH(4, 'Log it here')}
+${R.paid ? `${receiptStrip(db.prepare('SELECT * FROM receipts WHERE money_id = ?').all(R.paid.moneyId || 0), { deletable: true, back: `/taxes/${key}` })}<p class="sub">Also listed on Payments under Property &amp; occupancy taxes, for your CPA. Reminders for this quarter have stopped.</p>` : '<p class="sub" style="margin-top:0">Enter the confirmation number and add the screenshot. This stops the reminders and adds the payment to Payments as a property &amp; occupancy tax expense for your CPA.</p>'}
 ${paidForm}
-${R.paid ? `<form method="post" action="/taxes/${key}/unpaid" onsubmit="return confirm('Remove this payment? It comes off Payments too.')" style="margin-top:8px"><button class="ghost">Not paid after all</button></form>` : ''}</div>
+${R.paid ? `<form method="post" action="/taxes/${key}/unpaid" onsubmit="return confirm('Remove this payment? It comes off Payments too.')" style="margin-top:8px"><button class="ghost">Not paid after all</button></form>` : ''}</div>` : ''}
+
+${R.ended || R.template ? `<div class="card noprint">${filing ? stepH(5, 'Keep the filled-in form (optional)') : "<h2 style=\"margin-top:0\">The city's form</h2>"}
+${R.template ? `<p style="margin-top:0">Your ${h(I.label)} form is filled in with the numbers above${R.paid ? ' and the payment' : ''}. Keep it with your records, or sign it and mail it with a check if you ever file on paper.</p>
+<div class="row"><a class="btn" href="/taxes/${key}/form.pdf" target="_blank">Open filled form (PDF)</a><a class="btn ghost" href="/taxes/${key}/form.pdf?download=1">Download</a></div>`
+    : `<p class="sub" style="margin-top:0">${gs ? "The city's form for this quarter hasn't come in from your Gmail yet." : "The city emails a new form each quarter."} You can also upload it here and the app fills it in.</p>`}
+<form method="post" action="/taxes/upload" enctype="multipart/form-data" style="margin-top:10px"><label class="btn ghost" style="display:inline-block;margin:0">${R.template ? 'Replace with a new copy' : "Upload the city's PDF"}<input type="file" name="form" accept="application/pdf,.pdf" hidden onchange="this.form.submit()"></label></form></div>` : ''}
 
 <div class="card"><h2 style="margin-top:0">Stays this quarter</h2>
 ${stayRows ? `<table>${stayRows}</table>` : '<p class="sub">No stays this quarter.</p>'}
@@ -503,12 +555,12 @@ ${UPLOAD_JS}${COPY_JS}`);
 
 // ---------- Routes ----------
 
-export function taxRoutes({ db, config, tax, fin, readForm }) {
+export function taxRoutes({ db, config, tax, fin, readForm, gmail }) {
   return async function route({ req, res, p, url, who, send, redirect }) {
     const by = who || 'someone';
-    if (req.method === 'GET' && p === '/taxes') { send(res, 200, taxesPage({ config, db, who, tax, flash: url.searchParams.get('flash') || '' })); return true; }
+    if (req.method === 'GET' && p === '/taxes') { send(res, 200, taxesPage({ config, db, who, tax, gmail, flash: url.searchParams.get('flash') || '' })); return true; }
     let m = p.match(/^\/taxes\/(\d{4}-Q[1-4])$/);
-    if (req.method === 'GET' && m) { send(res, 200, quarterPage({ config, db, who, tax, key: m[1], flash: url.searchParams.get('flash') || '' })); return true; }
+    if (req.method === 'GET' && m) { send(res, 200, quarterPage({ config, db, who, tax, gmail, key: m[1], flash: url.searchParams.get('flash') || '' })); return true; }
     m = p.match(/^\/taxes\/(\d{4}-Q[1-4])\/form\.pdf$/);
     if (req.method === 'GET' && m) {
       let out;
@@ -521,6 +573,7 @@ export function taxRoutes({ db, config, tax, fin, readForm }) {
     if (req.method !== 'POST' || !/^\/taxes(\/|$)/.test(p)) return false;
     let form;
     try { form = await readForm(req); } catch { send(res, 413, 'That upload is too big.', 'text/plain'); return true; }
+    if (p === '/taxes/gmail/reset' && gmail) { gmail.resetKey(); redirect(res, `/taxes?flash=${encodeURIComponent('New private link made. Paste the new script into script.google.com.')}#gmail`); return true; }
     if (p === '/taxes/settings') { tax.saveSettings(form); redirect(res, '/taxes?flash=Saved.#settings'); return true; }
     if (p === '/taxes/upload') {
       const f = form.files[0];
@@ -535,12 +588,12 @@ export function taxRoutes({ db, config, tax, fin, readForm }) {
     const [, key, act] = m;
     if (act === 'numbers') {
       const r = tax.saveNumbers(key, form);
-      if (r.error) { send(res, 400, quarterPage({ config, db, who, tax, key, error: r.error })); return true; }
+      if (r.error) { send(res, 400, quarterPage({ config, db, who, tax, gmail, key, error: r.error })); return true; }
       redirect(res, `/taxes/${key}?flash=Saved.`); return true;
     }
     if (act === 'unpaid') { tax.markUnpaid(key); redirect(res, `/taxes/${key}?flash=${encodeURIComponent('Payment removed.')}`); return true; }
     const date = form.get('date'), cents = parseCents(form.get('amount'));
-    if (!isDate(date || '') || cents == null || cents < 0) { send(res, 400, quarterPage({ config, db, who, tax, key, error: 'Enter the date and the amount paid.' })); return true; }
+    if (!isDate(date || '') || cents == null || cents < 0) { send(res, 400, quarterPage({ config, db, who, tax, gmail, key, error: 'Enter the date and the amount paid.' })); return true; }
     const paidBy = config.approvers.find(a => a.name === form.get('paid_by'))?.name || null;
     const method = METHODS.includes(form.get('method')) ? form.get('method') : null;
     const moneyId = tax.markPaid(key, { date, cents, method, ref: String(form.get('ref') || '').trim().slice(0, 40), by, paidBy });

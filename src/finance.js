@@ -298,7 +298,7 @@ export function createFinance({ db, config }) {
         party: 'Airbnb', booking_uid: stay?.uid || null, note: [type !== 'Reservation' ? type : '', code ? `Confirmation ${code}` : ''].filter(Boolean).join(' · ') || null,
         method: 'Bank transfer', source: 'airbnb_csv', ext_ref: ref };
       // A stay typed in by hand earlier gets replaced by Airbnb's exact numbers instead of counted twice.
-      const manual = stay && /reservation/i.test(type) ? db.prepare("SELECT * FROM money WHERE kind='income' AND category='rent' AND booking_uid=? AND source='manual' ORDER BY id LIMIT 1").get(stay.uid) : null;
+      const manual = stay && /reservation/i.test(type) ? db.prepare("SELECT * FROM money WHERE kind='income' AND category='rent' AND booking_uid=? AND source IN ('manual', 'airbnb_email') ORDER BY id LIMIT 1").get(stay.uid) : null;
       if (manual) {
         db.prepare("UPDATE money SET date=?, amount_cents=?, fee_cents=?, source='airbnb_csv', ext_ref=?, note=COALESCE(note, ?), updated_at=? WHERE id=?")
           .run(date, amount, fee, ref, row.note, now(), manual.id);
@@ -351,6 +351,18 @@ export function createFinance({ db, config }) {
       }
     }
     return out;
+  }
+
+  // Income that arrives one stay at a time (Airbnb's payout emails) after a monthly report was
+  // imported for those dates: take it out of the report's month row so it isn't counted twice.
+  function absorbIntoReport(date, category, amount, fee) {
+    const k = category === 'rent' ? 'rent' : 'other';
+    const row = db.prepare("SELECT * FROM money WHERE source='airbnb_pdf' AND ext_ref LIKE 'airbnb-pdf:%' AND ext_ref LIKE ?").all(`%:${k}`)
+      .find(m => { const [, s, e] = m.ext_ref.split(':'); return date >= s && date <= e; });
+    if (!row) return;
+    const a = row.amount_cents - amount, f = (row.fee_cents || 0) - fee;
+    if (a <= 0) db.prepare('DELETE FROM money WHERE id = ?').run(row.id);
+    else db.prepare('UPDATE money SET amount_cents=?, fee_cents=?, updated_at=? WHERE id=?').run(a, Math.max(0, f) || null, now(), row.id);
   }
 
   // Stay check-in dates covered by an imported monthly report, so they aren't flagged as missing income.
@@ -414,7 +426,7 @@ export function createFinance({ db, config }) {
     return [...new Set([today().slice(0, 4), ...ys])].sort().reverse();
   };
 
-  return { receiptsDir, saveReceipts, removeReceipt, receiptFile, receiptsFor, receiptsForCleaning, fromForm, add, update, remove, get, importAirbnbCsv, importAirbnbPdf, year, years };
+  return { receiptsDir, saveReceipts, removeReceipt, receiptFile, receiptsFor, receiptsForCleaning, fromForm, add, update, remove, get, importAirbnbCsv, importAirbnbPdf, absorbIntoReport, year, years };
 }
 
 // ---------- Pages ----------
@@ -446,7 +458,7 @@ export function financePage({ config, db, who, fin, year, flash = '', extra = ''
     const status = b.status !== 'active' ? 'Cancelled' : '';
     return `<tr><td><b>${h(guestLabel(b))}</b>${status ? ` <span class="tag none">${status}</span>` : ''}<div class="sub">${h(prettyDate(b.check_in))} to ${h(prettyDate(b.check_out))}</div></td>
 <td class="num">${s.rows.length ? `${usd(s.received)}${s.fee ? `<div class="sub">+ ${usd(s.fee)} Airbnb fee</div>` : ''}` : s.inReport ? '<span class="sub">In Airbnb\'s monthly report</span>' : past ? `<a class="btn ghost small" href="/money/new?kind=income&stay=${encodeURIComponent(b.uid)}">Add amount</a>` : '<span class="sub">Upcoming</span>'}
-${s.rows.length ? `<div class="sub">${s.rows.map(r => `<a href="/money/${r.id}">${r.source === 'airbnb_csv' || r.source === 'airbnb_pdf' ? 'from Airbnb' : 'edit'}</a>`).join(' · ')}</div>` : ''}</td></tr>`;
+${s.rows.length ? `<div class="sub">${s.rows.map(r => `<a href="/money/${r.id}">${['airbnb_csv', 'airbnb_pdf', 'airbnb_email'].includes(r.source) ? 'from Airbnb' : 'edit'}</a>`).join(' · ')}</div>` : ''}</td></tr>`;
   }).join('');
   const otherIncome = Y.income.filter(e => !e.booking_uid);
   const expenseRows = Y.expenses.slice().reverse().map(entryRow).join('');
@@ -500,7 +512,7 @@ export function moneyForm({ config, db, who, fin, kind, entry = null, stayUid = 
   const payer = config.approvers.map(a => `<option ${a.name === (e.paid_by || who) ? 'selected' : ''}>${h(a.name)}</option>`).join('');
   return layout(title, `${header({ config, db, who, active: 'payments' })}
 <div class="card"><p><a href="/payments?year=${h(yr)}#${isIncome ? 'income' : 'expenses'}">&lsaquo; Payments</a></p><h2>${title}</h2>
-${entry?.source === 'airbnb_csv' ? '<p class="sub">Imported from Airbnb. Changes you make here are kept.</p>' : entry?.source === 'airbnb_pdf' ? '<p class="sub">From Airbnb\'s monthly report. Uploading that report again puts back Airbnb\'s numbers.</p>' : ''}
+${entry?.source === 'airbnb_email' ? '<p class="sub">From Airbnb\'s payout email, read from your Gmail. Changes you make here are kept.</p>' : entry?.source === 'airbnb_csv' ? '<p class="sub">Imported from Airbnb. Changes you make here are kept.</p>' : entry?.source === 'airbnb_pdf' ? '<p class="sub">From Airbnb\'s monthly report. Uploading that report again puts back Airbnb\'s numbers.</p>' : ''}
 ${error ? `<p class="flash" style="background:var(--w-missing);color:var(--w-missing-ink)">${h(error)}</p>` : ''}
 <form method="post" action="${action}" enctype="multipart/form-data" data-upload><input type="hidden" name="kind" value="${kind}">
 ${isIncome ? '' : receiptInputs('Receipt (photo or PDF)')}
