@@ -766,7 +766,7 @@ export function guestPhotosPage({ config, cleaning, photos, base }) {
 ${photos.length ? `<div class="gallery">${photos.map(p => `<a href="${base}/${p.id}" target="_blank" rel="noopener"><img src="${base}/${p.id}" alt="" loading="lazy"></a>`).join('')}</div>` : '<p>No photos yet.</p>'}</div>`);
 }
 
-export function inboxPage({ config, service, db, who }) {
+export function inboxPage({ config, service, db, who, extra = '' }) {
   const { today, cleanings } = pageData({ config, service, db });
   const decisions = decisionsList({ db, service, who, config }).join('');
   const upcoming = cleanings.filter(c => c.date >= today && !['cancelled', 'declined'].includes(c.status));
@@ -778,7 +778,7 @@ ${c.source === 'manual' ? `<form method="post" action="/cleanings/${c.id}/delete
 <form method="post" action="/cleanings/${c.id}/message"><input type="hidden" name="body" value=""><button class="ghost">Text group</button></form></div></td></tr>`).join('');
   const cleared = clearedList({ db, today, who });
   return layout('Waiting on you', `${header({ config, db, who, active: 'inbox' })}
-<div class="card"><h2>Waiting on you</h2>${decisions ? `<div class="scroll"><table>${decisions}</table></div>` : '<p class="muted">Nothing needs a decision right now.</p>'}</div>
+${extra}<div class="card"><h2>Waiting on you</h2>${decisions ? `<div class="scroll"><table>${decisions}</table></div>` : '<p class="muted">Nothing needs a decision right now.</p>'}</div>
 ${cleared ? `<div class="card"><h2>Recently cleared</h2><p class="muted">Texts you chose not to send and cleanings you marked not needed. Undo puts them back in Waiting on you.</p><div class="scroll"><table>${cleared}</table></div></div>` : ''}
 <div class="card"><h2>Upcoming cleanings</h2>${rows ? `<div class="scroll"><table><tr><th>Day</th><th>Progress</th><th>Change</th></tr>${rows}</table></div>` : '<p class="muted">Nothing scheduled.</p>'}</div>`);
 }

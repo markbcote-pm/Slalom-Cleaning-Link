@@ -432,7 +432,7 @@ function entryRow(e) {
 <td class="num">${usd(e.amount_cents)}${e.receipts.length ? '' : '<div class="sub">no receipt</div>'}</td></tr>`;
 }
 
-export function financePage({ config, db, who, fin, year, flash = '' }) {
+export function financePage({ config, db, who, fin, year, flash = '', extra = '' }) {
   const Y = fin.year(year);
   const profit = Y.net >= 0;
   const yearSel = `<form method="get" action="/payments" class="row noprint"><select name="year" aria-label="Year" onchange="this.form.submit()">${fin.years().map(y => `<option ${y === Y.year ? 'selected' : ''}>${h(y)}</option>`).join('')}</select></form>`;
@@ -463,6 +463,7 @@ ${catRows || activeMonths.length ? `<div class="form-grid" style="margin-top:14p
 <div><div class="h3">Where the money went</div><table>${catRows || '<tr><td class="sub">No expenses yet.</td></tr>'}<tr class="total"><td>Total expenses</td><td class="num">${usd(Y.spent)}</td></tr></table></div>
 <div><div class="h3">By month</div><table><tr><th>Month</th><th class="num">In</th><th class="num">Out</th><th class="num">Net</th></tr>${activeMonths.map(m => `<tr><td>${m.name}</td><td class="num">${usd(m.income)}</td><td class="num">${usd(m.expenses)}</td><td class="num ${m.net < 0 ? 'warn' : ''}">${usd(m.net)}</td></tr>`).join('')}</table></div></div>` : ''}
 <p class="sub" style="margin-bottom:0">Income is what guests paid before Airbnb's fee. Expenses include Airbnb's fees, ${cleanerName}'s payments and everything you add. Each amount counts in the year it was paid.</p></div>
+${extra}
 ${cleanerCard({ config, db, who })}
 <div class="card" id="income"><h2>Rental income</h2>
 ${stayRows ? `<table><tr><th>Stay</th><th class="num">You received</th></tr>${stayRows}</table>` : '<p class="sub">No stays this year yet.</p>'}
@@ -573,14 +574,14 @@ export function ledgerCsv(config, Y, nameOf = (r, e, i) => receiptZipName(r, e, 
 
 // ---------- Routes ----------
 
-export function financeRoutes({ db, config, fin }) {
+export function financeRoutes({ db, config, fin, extra = () => '' }) {
   const yearOf = (v) => /^\d{4}$/.test(v || '') ? v : todayIn(config.timezone).slice(0, 4);
   const back = (v, dflt) => /^\/(?!\/)[\w/?=&#%.-]*$/.test(v || '') ? v : dflt;
 
   return async function route({ req, res, p, url, who, send, redirect }) {
     const by = who || 'someone';
     if (req.method === 'GET' && p === '/payments') {
-      send(res, 200, financePage({ config, db, who, fin, year: yearOf(url.searchParams.get('year')), flash: url.searchParams.get('flash') || '' }));
+      send(res, 200, financePage({ config, db, who, fin, year: yearOf(url.searchParams.get('year')), flash: url.searchParams.get('flash') || '', extra: extra() }));
       return true;
     }
     if (req.method === 'GET' && p === '/payments/report') {
