@@ -20,7 +20,7 @@ import { guestMessagesPage, guestMessagePage, saveGuestSettings, dueGuestAlerts,
 import { forecast } from './weather.js';
 import { cleanerPage, cleanerFeed, checkCleanerKey, resetCleanerKey } from './cleanerview.js';
 import { liveStamp } from './live.js';
-import { createLodgingTax, taxRoutes, taxCard, taxBadge } from './lodgingtax.js';
+import { createLodgingTax, taxRoutes, taxCard, taxBadge, taxYearHtml } from './lodgingtax.js';
 import { createGmailSync } from './gmailsync.js';
 import { smsInfoPage, privacyPage, termsPage, confirmationText, joinPage } from './policy.js';
 
@@ -65,7 +65,8 @@ export function createApp(config, deps = {}) {
   const tax = createLodgingTax({ db, config, clock: deps.clock });
   const gmail = createGmailSync({ db, config, fin, tax });
   const taxCardHtml = (opts) => { try { return taxCard(tax, tax.today(), opts); } catch (e) { console.error('Lodging tax card:', e.message); return ''; } };
-  const financeRoute = financeRoutes({ db, config, fin, extra: () => taxCardHtml() });
+  const financeRoute = financeRoutes({ db, config, fin, extra: () => taxCardHtml(),
+    yearExtra: (Y) => { try { return taxYearHtml(tax, Y); } catch (e) { console.error('Lodging tax year:', e.message); return ''; } } });
   const taxRoute = taxRoutes({ db, config, tax, fin, readForm, gmail });
   setTabBadge('taxes', () => { try { return taxBadge(tax); } catch { return 0; } });
   const sync = async (opts = {}) => {
