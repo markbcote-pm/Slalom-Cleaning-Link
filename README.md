@@ -48,7 +48,7 @@ Payments > Lodging tax (`/taxes`) works out each quarter's City of South Lake Ta
 Airbnb doesn't collect this tax inside the city, so the owner files it by the 15th of the month after each quarter
 (next business day if that's a weekend or holiday), even with no rentals.
 
-- **Line 1 (gross rent)** is the quarter's rental income before Airbnb's host fee (income entries dated in the quarter,
+- **Line 1 (gross rent)** is what guests paid: the quarter's rental income before Airbnb's host fee (the listing uses Airbnb's host-only fee, so guests pay no separate service fee) (income entries dated in the quarter,
   typed in or imported from Airbnb). Damage claims and other non-rent income aren't counted. Lines 5 and 6 are 10% and 2%.
 - **Line 11 (nights per month)** comes from the stays on the calendar; your own stays aren't counted.
 - Any number can be typed in by hand under "Change a number". Penalties and interest are added if it's late.
