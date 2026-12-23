@@ -111,6 +111,7 @@ details summary{cursor:pointer;font-size:13px}label{font-size:14px}
 dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);padding:18px;width:min(440px,calc(100vw - 32px))}dialog::backdrop{background:rgba(0,0,0,.4)}
 .personal-add{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}.personal-add summary{font-weight:600}
 .dialog-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px}code{word-break:break-all}
+.taxline{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0 4px}.taxline .good{color:var(--accent)}.taxline .bad{color:var(--tight)}
 .kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:6px 0 4px}.kpi{border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}.kpi span{font-size:13px;color:var(--muted)}.kpi b{display:block;font-size:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.kpi.good b{color:var(--accent)}.kpi.bad b{color:var(--tight)}
 @media (max-width:480px){.kpi{padding:8px}.kpi b{font-size:17px}}
 .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}tr.total td{font-weight:700}.sub{font-size:13px;color:var(--muted)}

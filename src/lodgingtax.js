@@ -352,7 +352,24 @@ export function createLodgingTax({ db, config, clock = () => Date.now() }) {
     return [{ key: R.key, stage, title: stage === 'ready' ? 'Lodging tax return ready' : 'Lodging tax due', body, url: `/taxes/${R.key}` }];
   }
 
-  return { dir, today, settings, saveSettings, compute, quarters, current, saveTemplate, saveNumbers, markPaid, markUnpaid, filledPdf, dueAlerts, row };
+  // Lodging tax for one year's stays, for a true profit figure. Payments counts tax on the day
+  // it's paid (as a CPA files it), so Oct–Dec tax paid in January lands in the next year there.
+  // This counts each quarter's tax in the year of its stays instead, paid or not.
+  function yearSummary(y, asOf = today()) {
+    y = String(y);
+    const qs = [1, 2, 3, 4].map(q => `${y}-Q${q}`).filter(k => quarterInfo(k).start <= asOf).map(k => compute(k, asOf))
+      .filter(R => R.paid || R.key >= TRACKED_FROM);
+    const forYear = qs.reduce((t, R) => t + (R.paid ? R.paid.cents || 0 : R.ended ? R.line10 : R.line7), 0);
+    const paid = qs.filter(R => R.paid).reduce((t, R) => t + (R.paid.cents || 0), 0);
+    const owed = qs.filter(R => !R.paid && R.ended).reduce((t, R) => t + R.line10, 0);
+    const soFar = qs.filter(R => !R.ended).reduce((t, R) => t + R.line7, 0);
+    // Tax expenses dated this year, whichever quarter they were for: already in the cash profit.
+    const inCash = db.prepare("SELECT COALESCE(SUM(amount_cents), 0) n FROM money WHERE kind='expense' AND source='tot' AND substr(date,1,4)=?").get(y).n;
+    const unlogged = [1, 2, 3, 4].map(q => `${y}-Q${q}`).filter(k => k < TRACKED_FROM && quarterInfo(k).end < asOf && !row(k)?.paid_on);
+    return { year: y, forYear, paid, owed, soFar, inCash, unlogged, quarters: qs };
+  }
+
+  return { dir, today, yearSummary, settings, saveSettings, compute, quarters, current, saveTemplate, saveNumbers, markPaid, markUnpaid, filledPdf, dueAlerts, row };
 }
 
 // ---------- Pages ----------
@@ -390,6 +407,19 @@ ${R.missing.length ? `<p class="missing-text">${R.missing.length} stay${R.missin
 }
 
 // 1 on the Taxes tab while a return is due within two weeks or late.
+// The lodging tax lines under the year's totals on Payments.
+export function taxYearHtml(tax, Y) {
+  const T = tax.yearSummary(Y.year);
+  if (!T.forYear && !T.inCash) return '';
+  const trueNet = Y.net + T.inCash - T.forYear;
+  const parts = [T.paid ? `${usd(T.paid)} paid` : '', T.owed ? `${usd(T.owed)} still to pay` : '', T.soFar ? `${usd(T.soFar)} so far this quarter` : ''].filter(Boolean);
+  const later = T.quarters.filter(R => R.paid && R.paid.date.slice(0, 4) !== T.year).length + T.quarters.filter(R => !R.paid).length;
+  return `<div class="taxline"><div class="row" style="justify-content:space-between"><span>Lodging tax for ${h(T.year)}'s stays: <b>${usd(T.forYear)}</b>${parts.length ? ` (${parts.join(', ')})` : ''}</span><a href="/taxes">Taxes</a></div>
+<div class="row" style="justify-content:space-between;margin-top:4px"><b>${trueNet >= 0 ? 'True profit' : 'True loss'} after lodging tax</b><b class="${trueNet >= 0 ? 'good' : 'bad'}">${usd(trueNet)}</b></div>
+${later || T.inCash !== T.paid ? `<p class="sub" style="margin:4px 0 0">The totals above count tax on the day you pay it, as your CPA files it, so ${T.year === '2026' ? 'the Oct–Dec tax you pay in January' : 'tax paid in a later year'} counts in that year there. True profit counts each quarter's tax in the year of its stays, paid or not, and doesn't count anything twice.</p>` : ''}
+${T.unlogged.length ? `<p class="sub" style="margin:4px 0 0">${T.unlogged.length} earlier quarter${T.unlogged.length === 1 ? ' isn\'t' : 's aren\'t'} logged on the Taxes tab, so ${T.unlogged.length === 1 ? 'its' : 'their'} tax isn't counted. Log what you paid there.</p>` : ''}</div>`;
+}
+
 export function taxBadge(tax) {
   const R = tax.current();
   return R && (R.status === 'late' || R.daysToDue <= 14) ? 1 : 0;

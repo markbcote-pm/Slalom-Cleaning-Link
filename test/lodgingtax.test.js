@@ -134,6 +134,11 @@ test('Lodging tax: works out the quarter, fills the form, logs the payment, remi
     // Payments and Waiting on you point to it; the page has each line ready to copy.
     assert.match(await get('/payments'), /Lodging tax: Oct–Dec 2026[\s\S]*\$173\.04/);
     assert.match(await get('/inbox'), /Lodging tax: Oct–Dec 2026/);
+    // Payments: the year's true profit counts the quarter's tax even before it's paid.
+    let pay = await get('/payments?year=2026');
+    const net2026 = app.fin.year('2026').net;
+    assert.match(pay, /Lodging tax for 2026's stays: <b>\$173\.04<\/b> \(\$173\.04 still to pay\)/);
+    assert.ok(pay.includes(`<b class="good">$${((net2026 - 17304) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}</b>`), 'true profit = cash profit minus tax owed');
     let page = await get('/taxes/2026-Q4');
     assert.match(page, /data-v="1442\.00"/);
     assert.match(page, /data-v="173\.04"/);
@@ -183,6 +188,13 @@ test('Lodging tax: works out the quarter, fills the form, logs the payment, remi
     assert.deepEqual([exp.kind, exp.category, exp.amount_cents, exp.date, exp.party], ['expense', 'taxes', 19704, '2027-01-09', 'City of South Lake Tahoe']);
     assert.equal(app.db.prepare('SELECT COUNT(*) n FROM receipts WHERE money_id = ?').get(exp.id).n, 1);
     assert.match(await get('/payments?year=2027'), /Property &amp; occupancy taxes/);
+    // Paid in January: 2027's cash totals have it, but true profit puts it back in 2026 (not counted twice).
+    assert.equal(app.tax.yearSummary('2026').forYear, 19704);
+    assert.equal(app.tax.yearSummary('2027').inCash, 19704);
+    pay = await get('/payments?year=2027');
+    const Y27 = app.fin.year('2027');
+    assert.ok(pay.includes(`$${((Y27.net + 19704) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}</b>`), 'true profit 2027 adds back tax that belongs to 2026');
+    assert.match(pay, /counts in that year there|tax paid in a later year/);
     assert.match(await get('/taxes'), /Paid Sat, Jan 9[\s\S]*HDL-555/);
     items = pdfPages(Buffer.from(await (await fetch(base + '/taxes/2026-Q4/form.pdf', { headers: auth })).arrayBuffer()))[0];
     assert.ok(items.some(it => it.text === '01/09/2027') && items.some(it => it.text === 'HDL-555'));

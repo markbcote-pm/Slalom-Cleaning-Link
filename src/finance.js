@@ -444,7 +444,7 @@ function entryRow(e) {
 <td class="num">${usd(e.amount_cents)}${e.receipts.length ? '' : '<div class="sub">no receipt</div>'}</td></tr>`;
 }
 
-export function financePage({ config, db, who, fin, year, flash = '', extra = '' }) {
+export function financePage({ config, db, who, fin, year, flash = '', extra = '', yearExtra = () => '' }) {
   const Y = fin.year(year);
   const profit = Y.net >= 0;
   const yearSel = `<form method="get" action="/payments" class="row noprint"><select name="year" aria-label="Year" onchange="this.form.submit()">${fin.years().map(y => `<option ${y === Y.year ? 'selected' : ''}>${h(y)}</option>`).join('')}</select></form>`;
@@ -468,6 +468,7 @@ ${s.rows.length ? `<div class="sub">${s.rows.map(r => `<a href="/money/${r.id}">
 ${flash ? `<div class="flash">${h(flash)}</div>` : ''}
 <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${h(Y.year)} at a glance</h2>${yearSel}</div>
 <div class="kpis">${kpi('Income', Y.gross)}${kpi('Expenses', Y.spent)}${kpi(profit ? 'Profit' : 'Loss', Y.net, profit ? 'good' : 'bad')}</div>
+${yearExtra(Y)}
 <p class="sub" style="margin:4px 0 10px">${Y.rentedNights} nights rented · ${Y.personalNights} nights your own use · ${Y.stays.filter(s => s.b.status === 'active').length} stays</p>
 ${Y.missing.length ? `<p class="missing-text">${Y.missing.length} stay${Y.missing.length === 1 ? '' : 's'} with no income entered yet. <a href="#import">Import from Airbnb</a> or tap Add amount below.</p>` : ''}
 <div class="row noprint"><a class="btn" href="/money/new?kind=expense">Add expense or receipt</a><a class="btn ghost" href="/money/new?kind=income">Add income</a><a class="btn ghost" href="#import">Import from Airbnb</a></div>
@@ -586,14 +587,14 @@ export function ledgerCsv(config, Y, nameOf = (r, e, i) => receiptZipName(r, e, 
 
 // ---------- Routes ----------
 
-export function financeRoutes({ db, config, fin, extra = () => '' }) {
+export function financeRoutes({ db, config, fin, extra = () => '', yearExtra = () => '' }) {
   const yearOf = (v) => /^\d{4}$/.test(v || '') ? v : todayIn(config.timezone).slice(0, 4);
   const back = (v, dflt) => /^\/(?!\/)[\w/?=&#%.-]*$/.test(v || '') ? v : dflt;
 
   return async function route({ req, res, p, url, who, send, redirect }) {
     const by = who || 'someone';
     if (req.method === 'GET' && p === '/payments') {
-      send(res, 200, financePage({ config, db, who, fin, year: yearOf(url.searchParams.get('year')), flash: url.searchParams.get('flash') || '', extra: extra() }));
+      send(res, 200, financePage({ config, db, who, fin, year: yearOf(url.searchParams.get('year')), flash: url.searchParams.get('flash') || '', extra: extra(), yearExtra }));
       return true;
     }
     if (req.method === 'GET' && p === '/payments/report') {
